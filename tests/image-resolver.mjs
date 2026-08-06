@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import {
+  canonicalImageUrl,
+  findImage,
+  isLikelyWrongImage,
+  normalizeAppleArtworkUrl,
+  pickBestImagePage,
+  pickBestTitledCandidate,
+  scoreAppleCatalogItem,
+  scorePageTitle
+} from "../src/image-resolver.js";
+
+const originalFetch = globalThis.fetch;
+
+const spiritedSearchData = {
+  query: {
+    pages: {
+      20312: {
+        pageid: 20312,
+        title: "Hayao Miyazaki",
+        index: 5,
+        thumbnail: { source: "https://example.test/hayao.jpg" }
+      },
+      70091: {
+        pageid: 70091,
+        title: "Spirited Away",
+        index: 1,
+        thumbnail: { source: "https://example.test/spirited-away.png" }
+      }
+    }
+  }
+};
+
+assert.equal(pickBestImagePage(spiritedSearchData, "Spirited Away").title, "Spirited Away");
+assert.equal(scorePageTitle("Spirited Away", "Hayao Miyazaki"), 0);
+assert.equal(scorePageTitle("Arrival", "Arrival (film)"), 100);
+assert.ok(scorePageTitle("Madoka Magica", "Puella Magi Madoka Magica") >= 70);
+assert.equal(
+  isLikelyWrongImage("Spirited Away", {
+    status: "loaded",
+    source: "Wikipedia: Hayao Miyazaki"
+  }),
+  true
+);
+assert.equal(
+  isLikelyWrongImage("Spirited Away", {
+    status: "loaded",
+    source: "Wikipedia: Spirited Away"
+  }),
+  false
+);
+
+const tvCandidates = [
+  { item: { name: "The Wine Show" }, titles: ["The Wine Show"], index: 2 },
+  { item: { name: "The Wire" }, titles: ["The Wire"], index: 1 }
+];
+assert.equal(pickBestTitledCandidate(tvCandidates, "The Wire").item.name, "The Wire");
+
+const anilistCandidates = [
+  {
+    item: { title: { romaji: "the nightmare of fabrication", english: "Serial Experiments Lain: The Nightmare of Fabrication" } },
+    titles: ["the nightmare of fabrication", "Serial Experiments Lain: The Nightmare of Fabrication"],
+    index: 2
+  },
+  {
+    item: { title: { romaji: "serial experiments lain", english: "Serial Experiments Lain" } },
+    titles: ["serial experiments lain", "Serial Experiments Lain"],
+    index: 1
+  }
+];
+assert.equal(pickBestTitledCandidate(anilistCandidates, "Serial Experiments Lain").index, 1);
+
+assert.ok(
+  scoreAppleCatalogItem("Arrival", {
+    kind: "feature-movie",
+    trackName: "Arrival",
+    collectionName: "Arrival"
+  }) >= 70
+);
+assert.equal(
+  scoreAppleCatalogItem("Arrival", {
+    kind: "feature-movie",
+    trackName: "Arrival",
+    collectionName: "Arrival"
+  }),
+  100
+);
+assert.ok(
+  scoreAppleCatalogItem("Solarpunk", {
+    wrapperType: "audiobook",
+    collectionName: "Solarpunk: Come ho imparato ad amare il futuro"
+  }) < 100
+);
+assert.ok(
+  scoreAppleCatalogItem("Spirited Away", {
+    kind: "tv-episode",
+    trackName: "Spirited Away",
+    collectionName: "The Wild Thornberrys, Vol. 8"
+  }) < 70
+);
+assert.ok(
+  scoreAppleCatalogItem("The Wire", {
+    kind: "tv-episode",
+    trackName: "Pilot",
+    collectionName: "The Wire, Season 1"
+  }) >= 70
+);
+assert.equal(
+  normalizeAppleArtworkUrl("https://is1-ssl.mzstatic.com/image/thumb/example/100x100bb.jpg"),
+  "https://is1-ssl.mzstatic.com/image/thumb/example/640x640bb.jpg"
+);
+assert.equal(
+  canonicalImageUrl("https://example.test/image.jpg?utm_source=test#fragment"),
+  "https://example.test/image.jpg"
+);
+
+const brokenSolarpunkUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/8/86/Earthship_Community_home_2_-_panoramio.jpg/960px-Earthship_Community_home_2_-_panoramio.jpg?utm_source=en.wikipedia.org";
+const fallbackSolarpunkUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9f/Solarpunk_Workshop.png/960px-Solarpunk_Workshop.png?utm_source=commons.wikimedia.org";
+
+globalThis.fetch = async (url, options = {}) => {
+  const text = String(url);
+  if (text.includes("en.wikipedia.org") && text.includes("titles=Solarpunk")) {
+    return jsonResponse({
+      query: {
+        pages: {
+          60694464: {
+            title: "Solarpunk",
+            thumbnail: { source: brokenSolarpunkUrl }
+          }
+        }
+      }
+    });
+  }
+  if (text.includes("en.wikipedia.org") && text.includes("generator=search")) {
+    return jsonResponse({
+      query: {
+        pages: {
+          60694464: {
+            title: "Solarpunk",
+            index: 1,
+            thumbnail: { source: brokenSolarpunkUrl }
+          }
+        }
+      }
+    });
+  }
+  if (text.includes("wikidata.org") && text.includes("wbsearchentities")) return jsonResponse({ search: [] });
+  if (text.includes("graphql.anilist.co") && options.method === "POST") {
+    return jsonResponse({ data: { anime: { media: [] }, manga: { media: [] } } });
+  }
+  if (text.includes("api.tvmaze.com")) return jsonResponse([]);
+  if (text.includes("itunes.apple.com")) return jsonResponse({ results: [] });
+  if (text.includes("commons.wikimedia.org")) {
+    return jsonResponse({
+      query: {
+        pages: {
+          151871672: {
+            title: "File:Solarpunk Workshop.png",
+            index: 1,
+            imageinfo: [{ thumburl: fallbackSolarpunkUrl }]
+          }
+        }
+      }
+    });
+  }
+  throw new Error(`Unexpected URL in resolver test: ${text}`);
+};
+
+const retriedSolarpunk = await findImage("Solarpunk", { skipUrls: [brokenSolarpunkUrl] });
+assert.equal(retriedSolarpunk.source, "Wikimedia Commons");
+assert.equal(canonicalImageUrl(retriedSolarpunk.url), canonicalImageUrl(fallbackSolarpunkUrl));
+globalThis.fetch = originalFetch;
+
+console.log("Image resolver test passed: source scoring rejects unrelated images and accepts matching media.");
+
+function jsonResponse(data) {
+  return {
+    ok: true,
+    json: async () => data
+  };
+}

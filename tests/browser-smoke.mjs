@@ -1,0 +1,309 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createReadStream, existsSync } from "node:fs";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { createServer } from "node:http";
+import { extname, join, normalize, sep } from "node:path";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const chromium = findChromium();
+const server = createServer(serveStatic);
+let browser;
+let userDataDir;
+
+async function main() {
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const origin = `http://127.0.0.1:${port}`;
+
+  try {
+    userDataDir = await mkdtemp(join(tmpdir(), "pairwise-ranker-"));
+    const browserWs = await launchChromium();
+    const cdp = await Cdp.connect(browserWs);
+    const target = await cdp.send("Target.createTarget", { url: "about:blank" });
+    const attached = await cdp.send("Target.attachToTarget", {
+      targetId: target.targetId,
+      flatten: true
+    });
+    const sessionId = attached.sessionId;
+
+    await cdp.send("Page.enable", {}, sessionId);
+    await cdp.send("Runtime.enable", {}, sessionId);
+    await navigate(cdp, sessionId, origin);
+    await evaluate(cdp, sessionId, seedStorageExpression());
+    await waitFor(cdp, sessionId, "document.readyState === 'complete' && document.querySelector('#itemsInput')");
+
+    const run = await evaluate(
+      cdp,
+      sessionId,
+      `async () => {
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const setInput = (selector, value) => {
+          const node = document.querySelector(selector);
+          node.value = value;
+          node.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+
+        const hasSampleButton = Boolean(document.querySelector('[data-action="load-sample"]'));
+        const initialTheme = document.documentElement.dataset.theme;
+        document.querySelector('[data-action="toggle-theme"]').click();
+        await sleep(80);
+        const toggledTheme = document.documentElement.dataset.theme;
+        const savedTheme = JSON.parse(localStorage.getItem("pairwise-ranker-state-v1")).theme;
+
+        setInput("#itemsInput", "Alpha\\nBravo\\nCharlie\\nDelta");
+        setInput("#promptInput", "Pick one");
+        document.querySelector('[data-action="start"]').click();
+        await sleep(220);
+
+        let guard = 0;
+        while (document.querySelector('[data-choice="left"]') && guard < 12) {
+          document.querySelector('[data-choice="left"]').click();
+          await sleep(190);
+          guard += 1;
+        }
+
+        const saved = JSON.parse(localStorage.getItem("pairwise-ranker-state-v1"));
+        const rows = document.querySelectorAll(".ranking-row").length;
+        document.querySelector('[data-action="view-cards"]').click();
+        await sleep(80);
+        const cards = document.querySelectorAll(".result-card").length;
+        return {
+          complete: saved.session.complete,
+          comparisons: saved.session.comparisons,
+          rows,
+          cards,
+          title: document.querySelector("h1")?.textContent,
+          initialTheme,
+          toggledTheme,
+          savedTheme,
+          hasSampleButton,
+          body: document.body.textContent
+        };
+      }`
+    );
+
+    assert.equal(run.hasSampleButton, false);
+    assert.equal(run.complete, true);
+    assert.equal(run.rows, 4);
+    assert.equal(run.cards, 4);
+    assert.match(run.body, /Ranking complete/);
+    assert.match(run.title, /Pairwise Ranker/);
+    assert.ok(run.comparisons >= 3);
+    assert.notEqual(run.toggledTheme, run.initialTheme);
+    assert.equal(run.savedTheme, run.toggledTheme);
+
+    await navigate(cdp, sessionId, origin);
+    await waitFor(cdp, sessionId, "document.body.textContent.includes('Ranking complete')");
+    const persisted = await evaluate(
+      cdp,
+      sessionId,
+      `() => ({
+        complete: JSON.parse(localStorage.getItem("pairwise-ranker-state-v1")).session.complete,
+        theme: JSON.parse(localStorage.getItem("pairwise-ranker-state-v1")).theme,
+        documentTheme: document.documentElement.dataset.theme,
+        rows: document.querySelectorAll(".ranking-row").length,
+        cards: document.querySelectorAll(".result-card").length
+      })`
+    );
+
+    assert.equal(persisted.complete, true);
+    assert.equal(persisted.rows + persisted.cards, 4);
+    assert.equal(persisted.theme, run.toggledTheme);
+    assert.equal(persisted.documentTheme, run.toggledTheme);
+    console.log("Browser smoke test passed: setup, comparisons, results, cards, and reload persistence work.");
+
+    await cdp.close();
+  } finally {
+    await stopBrowser();
+    await new Promise((resolve) => server.close(resolve));
+    if (userDataDir) await rm(userDataDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+}
+
+function findChromium() {
+  const candidates = [
+    process.env.CHROMIUM_BIN,
+    "/opt/homebrew/bin/chromium",
+    "/usr/local/bin/chromium",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  ].filter(Boolean);
+  const found = candidates.find((candidate) => existsSync(candidate));
+  if (!found) throw new Error("Chromium was not found. Set CHROMIUM_BIN to run this test.");
+  return found;
+}
+
+async function launchChromium() {
+  browser = spawn(
+    chromium,
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--disable-dev-shm-usage",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${userDataDir}`,
+      "about:blank"
+    ],
+    { stdio: ["ignore", "ignore", "pipe"] }
+  );
+
+  let stderr = "";
+  return await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Timed out waiting for Chromium DevTools URL.")), 8000);
+    browser.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+      const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (match) {
+        clearTimeout(timer);
+        resolve(match[1]);
+      }
+    });
+    browser.on("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Chromium exited early with code ${code}: ${stderr}`));
+    });
+    browser.on("error", reject);
+  });
+}
+
+async function stopBrowser() {
+  if (!browser || browser.exitCode !== null) return;
+  browser.kill();
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1500);
+    browser.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+async function navigate(cdp, sessionId, url) {
+  await cdp.send("Page.navigate", { url }, sessionId);
+  await waitFor(cdp, sessionId, "document.readyState === 'complete'");
+}
+
+async function waitFor(cdp, sessionId, condition, timeoutMs = 5000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const result = await evaluate(cdp, sessionId, `() => Boolean(${condition})`);
+    if (result) return;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  }
+  throw new Error(`Timed out waiting for: ${condition}`);
+}
+
+async function evaluate(cdp, sessionId, expression) {
+  const wrapped = expression.trim().startsWith("(") || expression.trim().startsWith("async")
+    ? `(${expression})()`
+    : expression;
+  const result = await cdp.send(
+    "Runtime.evaluate",
+    {
+      expression: wrapped,
+      awaitPromise: true,
+      returnByValue: true
+    },
+    sessionId
+  );
+  if (result.exceptionDetails) {
+    throw new Error(result.exceptionDetails.text || "Browser evaluation failed.");
+  }
+  return result.result.value;
+}
+
+function seedStorageExpression() {
+  const imageCache = Object.fromEntries(
+    ["alpha", "bravo", "charlie", "delta"].map((name) => [
+      name,
+      { status: "missing", url: "", source: "" }
+    ])
+  );
+  return `() => {
+    localStorage.clear();
+    localStorage.setItem("pairwise-ranker-image-cache-v3", ${JSON.stringify(JSON.stringify(imageCache))});
+    location.reload();
+  }`;
+}
+
+class Cdp {
+  constructor(ws) {
+    this.ws = ws;
+    this.nextId = 1;
+    this.pending = new Map();
+    ws.addEventListener("message", (event) => {
+      const message = JSON.parse(event.data);
+      if (!message.id) return;
+      const pending = this.pending.get(message.id);
+      if (!pending) return;
+      this.pending.delete(message.id);
+      if (message.error) pending.reject(new Error(message.error.message));
+      else pending.resolve(message.result);
+    });
+  }
+
+  static async connect(url) {
+    const ws = new WebSocket(url);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener("open", resolve, { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    return new Cdp(ws);
+  }
+
+  send(method, params = {}, sessionId) {
+    const id = this.nextId;
+    this.nextId += 1;
+    const payload = { id, method, params };
+    if (sessionId) payload.sessionId = sessionId;
+    const promise = new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+    });
+    this.ws.send(JSON.stringify(payload));
+    return promise;
+  }
+
+  async close() {
+    this.ws.close();
+  }
+}
+
+await main();
+
+async function serveStatic(request, response) {
+  const url = new URL(request.url, "http://localhost");
+  const cleanPath = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, "");
+  let filePath = join(root, cleanPath === sep ? "index.html" : cleanPath);
+
+  if (!filePath.startsWith(root)) {
+    response.writeHead(403);
+    response.end("Forbidden");
+    return;
+  }
+
+  try {
+    const info = await stat(filePath);
+    if (info.isDirectory()) filePath = join(filePath, "index.html");
+    response.writeHead(200, { "content-type": contentType(filePath) });
+    createReadStream(filePath).pipe(response);
+  } catch {
+    response.writeHead(404);
+    response.end("Not found");
+  }
+}
+
+function contentType(filePath) {
+  const type = {
+    ".html": "text/html",
+    ".js": "text/javascript",
+    ".mjs": "text/javascript",
+    ".css": "text/css",
+    ".json": "application/json"
+  }[extname(filePath)];
+  return type || "application/octet-stream";
+}

@@ -1,0 +1,941 @@
+import { canonicalImageUrl, findImage, isLikelyWrongImage } from "./image-resolver.js";
+
+const STORAGE_KEY = "pairwise-ranker-state-v1";
+const IMAGE_CACHE_KEY = "pairwise-ranker-image-cache-v3";
+const DEFAULT_PROMPT = "Which one do you prefer?";
+const SWIPE_THRESHOLD = 58;
+const app = document.querySelector("#app");
+
+let toastTimer = 0;
+let pendingSide = null;
+let transitionTimer = 0;
+let touchStart = null;
+let hydrationRun = 0;
+
+const defaultState = {
+  version: 1,
+  theme: getInitialTheme(),
+  view: "setup",
+  draftItems: "",
+  prompt: "",
+  resultView: "list",
+  previewItemId: null,
+  session: null
+};
+
+let state = loadState();
+let imageCache = loadImageCache();
+
+normalizeLoadedState();
+render();
+hydrateCurrentSession();
+
+document.addEventListener("keydown", handleKeyboard);
+app.addEventListener("click", handleClick);
+app.addEventListener("input", handleInput);
+app.addEventListener("mouseover", handlePreviewIntent);
+app.addEventListener("focusin", handlePreviewIntent);
+app.addEventListener("pointerdown", handlePointerDown);
+app.addEventListener("pointerup", handlePointerUp);
+app.addEventListener("error", handleImageLoadError, true);
+app.addEventListener("pointercancel", () => {
+  touchStart = null;
+});
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? { ...defaultState, ...JSON.parse(raw) } : { ...defaultState };
+  } catch {
+    return { ...defaultState };
+  }
+}
+
+function saveState() {
+  try {
+    if (state.session) {
+      state.session.updatedAt = new Date().toISOString();
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    showToast("Local storage is unavailable. Progress will not be saved.");
+  }
+}
+
+function loadImageCache() {
+  try {
+    return JSON.parse(localStorage.getItem(IMAGE_CACHE_KEY) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function saveImageCache() {
+  try {
+    const entries = Object.entries(imageCache).slice(-500);
+    localStorage.setItem(IMAGE_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // Cache writes are opportunistic.
+  }
+}
+
+function normalizeLoadedState() {
+  if (!state || typeof state !== "object") {
+    state = { ...defaultState };
+  }
+  state = { ...defaultState, ...state };
+  state.theme = normalizeTheme(state.theme);
+  applyTheme();
+  if (state.session) {
+    resetMismatchedSessionImages(state.session);
+    prepareSession(state.session);
+    state.view = state.session.complete ? "results" : "ranking";
+  }
+}
+
+function resetMismatchedSessionImages(session) {
+  for (const item of session.items || []) {
+    if (item.image?.status === "missing" || isLikelyWrongImage(item.name, item.image)) {
+      item.image = { status: "idle", url: "", source: "" };
+    }
+  }
+}
+
+function render() {
+  if (!app) return;
+
+  if (state.view === "ranking" && state.session) {
+    app.innerHTML = renderRanking();
+    return;
+  }
+
+  if (state.view === "results" && state.session) {
+    app.innerHTML = renderResults();
+    return;
+  }
+
+  app.innerHTML = renderSetup();
+  updateSetupCount();
+}
+
+function renderShell(content, toolbar = "") {
+  return `
+    <header class="topbar">
+      <div class="brand">
+        <h1>Pairwise Ranker</h1>
+        <p>Paste a list, compare two items at a time, and keep the full ranking saved on this device.</p>
+      </div>
+      <div class="topbar-actions">
+        ${renderThemeSwitch()}
+        <div class="toolbar" aria-label="Actions">${toolbar}</div>
+      </div>
+    </header>
+    ${content}
+    ${renderToast()}
+  `;
+}
+
+function renderThemeSwitch() {
+  const dark = state.theme === "dark";
+  return `
+    <button
+      class="theme-switch"
+      type="button"
+      role="switch"
+      aria-checked="${dark ? "true" : "false"}"
+      aria-label="Dark mode"
+      data-action="toggle-theme"
+    >
+      <span class="switch-track" aria-hidden="true">
+        <span class="switch-thumb"></span>
+      </span>
+      <span class="theme-switch-label">Dark</span>
+    </button>
+  `;
+}
+
+function renderSetup() {
+  const count = parseItems(state.draftItems).length;
+  const toolbar = state.session
+    ? `<button class="button primary" type="button" data-action="resume">Resume</button>`
+    : "";
+  return renderShell(
+    `
+      <section class="setup-grid" aria-labelledby="setup-title">
+        <div class="panel">
+          <div class="panel-inner">
+            <div class="label-row">
+              <label id="setup-title" for="itemsInput">Items</label>
+              <span class="count" id="itemCount">${count} ready</span>
+            </div>
+            <textarea
+              class="textarea"
+              id="itemsInput"
+              spellcheck="false"
+              placeholder="Spirited Away&#10;The Matrix&#10;Cowboy Bebop&#10;Solarpunk&#10;Chess"
+            >${escapeHtml(state.draftItems)}</textarea>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-inner">
+            <div class="field">
+              <label for="promptInput">Comparison prompt</label>
+              <input
+                id="promptInput"
+                class="input"
+                type="text"
+                value="${escapeAttribute(state.prompt)}"
+                placeholder="${DEFAULT_PROMPT}"
+              />
+            </div>
+            <div class="status-line" id="setupStatus">${count < 2 ? "Add at least two unique items." : `${count} items will be ranked.`}</div>
+            <div class="setup-actions">
+              <button class="button primary" type="button" data-action="start" ${count < 2 ? "disabled" : ""}>Start ranking</button>
+              <button class="button ghost" type="button" data-action="clear-setup">Clear</button>
+            </div>
+            <p class="small-note">Images are fetched directly by the browser from public image sources and saved as thumbnail URLs.</p>
+          </div>
+        </div>
+      </section>
+    `,
+    toolbar
+  );
+}
+
+function renderRanking() {
+  const session = state.session;
+  prepareSession(session);
+
+  if (session.complete) {
+    state.view = "results";
+    saveState();
+    return renderResults();
+  }
+
+  const pair = currentPair(session);
+  if (!pair) {
+    return renderResults();
+  }
+
+  const placed = session.ranking.length;
+  const total = session.items.length;
+  const progress = Math.max(4, Math.round((placed / total) * 100));
+  const prompt = session.prompt || DEFAULT_PROMPT;
+  const toolbar = `
+    <button class="button" type="button" data-action="undo" ${session.history.length ? "" : "disabled"}>Undo</button>
+    <button class="button" type="button" data-action="export-json">Export JSON</button>
+    <button class="button warning" type="button" data-action="reset">Reset</button>
+  `;
+
+  return renderShell(
+    `
+      <main class="comparison-shell">
+        <div class="progress-wrap" aria-label="Ranking progress">
+          <div class="progress-meta">
+            <span>${placed} of ${total} placed</span>
+            <span>${session.comparisons} comparisons</span>
+          </div>
+          <div class="progress-track" aria-hidden="true">
+            <div class="progress-fill" style="--progress: ${progress}%"></div>
+          </div>
+        </div>
+        <h2 class="comparison-prompt">${escapeHtml(prompt)}</h2>
+        <section class="comparison-stage" aria-label="Current comparison">
+          ${renderChoice(pair.left, "left")}
+          <div class="versus" aria-hidden="true">VS</div>
+          ${renderChoice(pair.right, "right")}
+        </section>
+        <p class="sr-only" id="keyboardHelp">Left side can be selected with left arrow or A. Right side can be selected with right arrow or D.</p>
+      </main>
+    `,
+    toolbar
+  );
+}
+
+function renderChoice(item, side) {
+  const selected = pendingSide === side;
+  const dimmed = pendingSide && pendingSide !== side;
+  return `
+    <button
+      class="choice-card ${selected ? "is-picked" : ""} ${dimmed ? "is-dimmed" : ""}"
+      type="button"
+      data-choice="${side}"
+      aria-describedby="keyboardHelp"
+      aria-label="Choose ${escapeAttribute(item.name)}"
+    >
+      ${renderImageSlot(item)}
+      <span class="choice-body">
+        <span class="choice-meta">
+          <span class="side-mark">${side === "left" ? "Left" : "Right"}</span>
+          <span>${imageStatusText(item)}</span>
+        </span>
+        <span class="choice-name">${escapeHtml(item.name)}</span>
+      </span>
+    </button>
+  `;
+}
+
+function renderResults() {
+  const session = state.session;
+  prepareSession(session);
+  const rankedItems = session.ranking.map((id) => itemById(session, id)).filter(Boolean);
+  const preview = itemById(session, state.previewItemId) || rankedItems[0];
+  const toolbar = `
+    <div class="view-switch" role="group" aria-label="Result view">
+      <button class="button ${state.resultView === "list" ? "is-active" : ""}" type="button" data-action="view-list">List</button>
+      <button class="button ${state.resultView === "cards" ? "is-active" : ""}" type="button" data-action="view-cards">Cards</button>
+    </div>
+    <button class="button" type="button" data-action="copy-results">Copy</button>
+    <button class="button" type="button" data-action="export-csv">Export CSV</button>
+    <button class="button" type="button" data-action="export-json">Export JSON</button>
+    <button class="button warning" type="button" data-action="reset">Reset</button>
+  `;
+
+  const body = state.resultView === "cards"
+    ? renderResultCards(rankedItems)
+    : renderResultList(rankedItems, preview);
+
+  return renderShell(
+    `
+      <main>
+        <div class="progress-wrap" aria-label="Ranking complete">
+          <div class="progress-meta">
+            <span>Ranking complete</span>
+            <span>${session.comparisons} comparisons</span>
+          </div>
+          <div class="progress-track" aria-hidden="true">
+            <div class="progress-fill" style="--progress: 100%"></div>
+          </div>
+        </div>
+        ${body}
+      </main>
+    `,
+    toolbar
+  );
+}
+
+function renderResultList(items, preview) {
+  return `
+    <section class="results-layout">
+      <ol class="ranking-list" aria-label="Ranked results">
+        ${items
+          .map((item, index) => `
+            <li
+              class="ranking-row ${preview && preview.id === item.id ? "is-active" : ""}"
+              tabindex="0"
+              data-preview-id="${escapeAttribute(item.id)}"
+            >
+              <span class="rank-number">${index + 1}</span>
+              <span class="ranking-name">${escapeHtml(item.name)}</span>
+            </li>
+          `)
+          .join("")}
+      </ol>
+      ${preview ? renderPreviewPanel(preview, items.indexOf(preview) + 1) : ""}
+    </section>
+  `;
+}
+
+function renderResultCards(items) {
+  return `
+    <section class="card-strip" aria-label="Ranked result cards">
+      ${items
+        .map((item, index) => `
+          <article class="result-card">
+            ${renderPreviewImage(item)}
+            <div class="result-card-body">
+              <span class="rank-number">${index + 1}</span>
+              <span class="ranking-name">${escapeHtml(item.name)}</span>
+            </div>
+          </article>
+        `)
+        .join("")}
+    </section>
+  `;
+}
+
+function renderPreviewPanel(item, rank) {
+  return `
+    <aside class="preview-panel" aria-label="Selected result preview">
+      ${renderPreviewImage(item)}
+      <div class="preview-body">
+        <p>Rank ${rank}</p>
+        <h2>${escapeHtml(item.name)}</h2>
+        <p>${imageStatusText(item)}</p>
+      </div>
+    </aside>
+  `;
+}
+
+function renderImageSlot(item) {
+  return `
+    <span class="image-slot">
+      ${renderImageContent(item)}
+      ${imageTag(item)}
+    </span>
+  `;
+}
+
+function renderPreviewImage(item) {
+  return `
+    <div class="preview-image">
+      ${renderImageContent(item)}
+      ${imageTag(item)}
+    </div>
+  `;
+}
+
+function renderImageContent(item) {
+  if (item.image?.url) {
+    return `<img src="${escapeAttribute(item.image.url)}" data-image-id="${escapeAttribute(item.id)}" data-image-url="${escapeAttribute(item.image.url)}" alt="" loading="eager" decoding="async" referrerpolicy="no-referrer" />`;
+  }
+  return `
+    <span class="placeholder">
+      ${escapeHtml(initials(item.name))}
+    </span>
+  `;
+}
+
+function imageTag(item) {
+  if (item.image?.url && item.image.source) {
+    return `<span class="source-tag">${escapeHtml(item.image.source)}</span>`;
+  }
+  if (item.image?.status === "loading") {
+    return `<span class="loading-tag">Loading image</span>`;
+  }
+  if (item.image?.status === "missing") {
+    return `<span class="loading-tag">No public thumbnail</span>`;
+  }
+  if (item.image?.status === "error") {
+    return `<span class="loading-tag">Image unavailable</span>`;
+  }
+  return "";
+}
+
+function renderToast() {
+  const message = app?.dataset.toast || "";
+  return message ? `<div class="toast" role="status">${escapeHtml(message)}</div>` : "";
+}
+
+function handleInput(event) {
+  if (event.target.id === "itemsInput") {
+    state.draftItems = event.target.value;
+    saveState();
+    updateSetupCount();
+  }
+
+  if (event.target.id === "promptInput") {
+    state.prompt = event.target.value;
+    saveState();
+  }
+}
+
+function handleClick(event) {
+  const choice = event.target.closest("[data-choice]");
+  if (choice) {
+    chooseSide(choice.dataset.choice);
+    return;
+  }
+
+  const actionButton = event.target.closest("[data-action]");
+  if (!actionButton) return;
+
+  const action = actionButton.dataset.action;
+  if (action === "start") startRanking();
+  if (action === "resume") {
+    state.view = state.session?.complete ? "results" : "ranking";
+    saveState();
+    render();
+  }
+  if (action === "toggle-theme") toggleTheme();
+  if (action === "clear-setup") clearSetup();
+  if (action === "reset") resetSession();
+  if (action === "undo") undoComparison();
+  if (action === "view-list") setResultView("list");
+  if (action === "view-cards") setResultView("cards");
+  if (action === "copy-results") copyResults();
+  if (action === "export-csv") downloadCsv();
+  if (action === "export-json") downloadJson();
+}
+
+function handlePreviewIntent(event) {
+  const row = event.target.closest?.("[data-preview-id]");
+  if (!row || state.view !== "results") return;
+  state.previewItemId = row.dataset.previewId;
+  saveState();
+  render();
+}
+
+function toggleTheme() {
+  state.theme = state.theme === "dark" ? "light" : "dark";
+  applyTheme();
+  saveState();
+  render();
+}
+
+function handleKeyboard(event) {
+  if (!state.session || state.view !== "ranking" || isTypingTarget(event.target)) return;
+  const key = event.key.toLowerCase();
+  if (key === "arrowleft" || key === "a") {
+    event.preventDefault();
+    chooseSide("left");
+  }
+  if (key === "arrowright" || key === "d") {
+    event.preventDefault();
+    chooseSide("right");
+  }
+}
+
+function handleImageLoadError(event) {
+  const image = event.target;
+  if (image?.tagName !== "IMG" || !image.dataset.imageId || !state.session) return;
+
+  const item = itemById(state.session, image.dataset.imageId);
+  if (!item?.image?.url) return;
+
+  const failedUrl = image.dataset.imageUrl || image.currentSrc || image.src || item.image.url;
+  if (canonicalImageUrl(item.image.url) !== canonicalImageUrl(failedUrl)) return;
+
+  item.failedImageUrls = [...new Set([...(item.failedImageUrls || []), failedUrl])].slice(-8);
+  const cacheKey = item.name.toLocaleLowerCase();
+  if (imageCache[cacheKey]?.url && canonicalImageUrl(imageCache[cacheKey].url) === canonicalImageUrl(failedUrl)) {
+    delete imageCache[cacheKey];
+    saveImageCache();
+  }
+
+  item.image = { status: "idle", url: "", source: "" };
+  saveState();
+  render();
+  hydrateCurrentSession();
+}
+
+function handlePointerDown(event) {
+  if (!state.session || state.view !== "ranking" || event.pointerType === "mouse") return;
+  const stage = event.target.closest(".comparison-stage");
+  if (!stage) return;
+  touchStart = {
+    x: event.clientX,
+    y: event.clientY,
+    time: performance.now()
+  };
+}
+
+function handlePointerUp(event) {
+  if (!touchStart || !state.session || state.view !== "ranking") {
+    touchStart = null;
+    return;
+  }
+  const dx = event.clientX - touchStart.x;
+  const dy = event.clientY - touchStart.y;
+  touchStart = null;
+  if (Math.abs(dx) < SWIPE_THRESHOLD || Math.abs(dx) < Math.abs(dy) * 1.2) return;
+  chooseSide(dx < 0 ? "left" : "right");
+}
+
+function isTypingTarget(target) {
+  const tag = target?.tagName?.toLowerCase();
+  return tag === "input" || tag === "textarea" || target?.isContentEditable;
+}
+
+function getInitialTheme() {
+  return globalThis.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
+}
+
+function normalizeTheme(theme) {
+  return theme === "dark" ? "dark" : "light";
+}
+
+function applyTheme() {
+  document.documentElement.dataset.theme = normalizeTheme(state.theme);
+}
+
+function updateSetupCount() {
+  const input = document.querySelector("#itemsInput");
+  const countEl = document.querySelector("#itemCount");
+  const statusEl = document.querySelector("#setupStatus");
+  const startButton = document.querySelector('[data-action="start"]');
+  const count = parseItems(input ? input.value : state.draftItems).length;
+
+  if (countEl) countEl.textContent = `${count} ready`;
+  if (statusEl) statusEl.textContent = count < 2 ? "Add at least two unique items." : `${count} items will be ranked.`;
+  if (startButton) startButton.disabled = count < 2;
+}
+
+function startRanking() {
+  const input = document.querySelector("#itemsInput");
+  const promptInput = document.querySelector("#promptInput");
+  const names = parseItems(input?.value || state.draftItems);
+  if (names.length < 2) {
+    showToast("Add at least two unique items.");
+    return;
+  }
+
+  state.draftItems = names.join("\n");
+  state.prompt = (promptInput?.value || state.prompt || "").trim();
+  state.previewItemId = null;
+  state.resultView = "list";
+  state.session = createSession(names, state.prompt);
+  state.view = "ranking";
+  saveState();
+  render();
+  hydrateCurrentSession();
+}
+
+function createSession(names, prompt) {
+  const items = names.map((name) => ({
+    id: makeId(),
+    name,
+    image: { status: "idle", url: "", source: "" }
+  }));
+  const ids = items.map((item) => item.id);
+  const session = {
+    id: makeId(),
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    prompt: prompt || "",
+    items,
+    ranking: ids.slice(0, 1),
+    queue: ids.slice(1),
+    insertion: null,
+    comparisons: 0,
+    complete: items.length <= 1,
+    completedAt: null,
+    history: []
+  };
+  prepareSession(session);
+  return session;
+}
+
+function prepareSession(session) {
+  if (!session || session.complete) return;
+
+  while (!session.complete) {
+    if (!session.insertion) {
+      const nextId = session.queue.shift();
+      if (!nextId) {
+        session.complete = true;
+        session.completedAt = session.completedAt || new Date().toISOString();
+        state.view = "results";
+        return;
+      }
+      session.insertion = {
+        itemId: nextId,
+        low: 0,
+        high: session.ranking.length,
+        candidateIndex: null
+      };
+    }
+
+    if (session.insertion.low >= session.insertion.high) {
+      session.ranking.splice(session.insertion.low, 0, session.insertion.itemId);
+      session.insertion = null;
+      continue;
+    }
+
+    session.insertion.candidateIndex = Math.floor((session.insertion.low + session.insertion.high) / 2);
+    return;
+  }
+}
+
+function currentPair(session) {
+  prepareSession(session);
+  if (!session || session.complete || !session.insertion) return null;
+  const inserted = itemById(session, session.insertion.itemId);
+  const candidate = itemById(session, session.ranking[session.insertion.candidateIndex]);
+  if (!inserted || !candidate) return null;
+  const insertedLeft = session.comparisons % 2 === 0;
+  return insertedLeft
+    ? { left: inserted, right: candidate }
+    : { left: candidate, right: inserted };
+}
+
+function chooseSide(side) {
+  if (pendingSide || !state.session || state.view !== "ranking") return;
+  const pair = currentPair(state.session);
+  if (!pair) return;
+  const winner = side === "left" ? pair.left : pair.right;
+
+  pendingSide = side;
+  render();
+  window.clearTimeout(transitionTimer);
+  transitionTimer = window.setTimeout(() => {
+    applyChoice(winner.id);
+    pendingSide = null;
+    saveState();
+    render();
+    hydrateCurrentSession();
+  }, 130);
+}
+
+function applyChoice(winnerId) {
+  const session = state.session;
+  if (!session?.insertion) return;
+  session.history.push(snapshotProgress(session));
+  if (session.history.length > 100) session.history.shift();
+
+  const insertion = session.insertion;
+  const insertedWon = winnerId === insertion.itemId;
+  if (insertedWon) {
+    insertion.high = insertion.candidateIndex;
+  } else {
+    insertion.low = insertion.candidateIndex + 1;
+  }
+  session.comparisons += 1;
+  prepareSession(session);
+}
+
+function undoComparison() {
+  const session = state.session;
+  if (!session?.history.length || pendingSide) return;
+  const previous = session.history.pop();
+  session.ranking = previous.ranking;
+  session.queue = previous.queue;
+  session.insertion = previous.insertion;
+  session.comparisons = previous.comparisons;
+  session.complete = false;
+  session.completedAt = null;
+  state.view = "ranking";
+  saveState();
+  render();
+}
+
+function snapshotProgress(session) {
+  return {
+    ranking: [...session.ranking],
+    queue: [...session.queue],
+    insertion: session.insertion ? { ...session.insertion } : null,
+    comparisons: session.comparisons
+  };
+}
+
+function setResultView(view) {
+  state.resultView = view;
+  saveState();
+  render();
+}
+
+function clearSetup() {
+  state.draftItems = "";
+  state.prompt = "";
+  state.session = null;
+  state.previewItemId = null;
+  state.view = "setup";
+  saveState();
+  render();
+}
+
+function resetSession() {
+  if (!state.session) {
+    clearSetup();
+    return;
+  }
+  const names = state.session.items.map((item) => item.name).join("\n");
+  state.draftItems = names || state.draftItems;
+  state.prompt = state.session.prompt || state.prompt;
+  state.session = null;
+  state.previewItemId = null;
+  state.view = "setup";
+  saveState();
+  render();
+  showToast("Ranking reset.");
+}
+
+function parseItems(raw) {
+  const seen = new Set();
+  return String(raw || "")
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*(?:[-*]|\d+[.)])\s+/, "").trim())
+    .filter(Boolean)
+    .filter((name) => {
+      const key = name.toLocaleLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+}
+
+async function hydrateCurrentSession() {
+  const session = state.session;
+  if (!session) return;
+  const runId = ++hydrationRun;
+  const items = session.items.filter((item) => !item.image?.url && item.image?.status !== "missing" && item.image?.status !== "loading");
+  if (!items.length) return;
+  let index = 0;
+  const workerCount = Math.min(4, items.length);
+
+  async function worker() {
+    while (index < items.length && runId === hydrationRun) {
+      const item = items[index++];
+      await hydrateItem(session, item, runId);
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, worker));
+}
+
+async function hydrateItem(session, item, runId) {
+  const cacheKey = item.name.toLocaleLowerCase();
+  const failedUrls = item.failedImageUrls || [];
+  if (imageCache[cacheKey]) {
+    const cachedUrlFailed = imageCache[cacheKey].url && failedUrls
+      .map(canonicalImageUrl)
+      .includes(canonicalImageUrl(imageCache[cacheKey].url));
+    if (cachedUrlFailed || isLikelyWrongImage(item.name, imageCache[cacheKey])) {
+      delete imageCache[cacheKey];
+      saveImageCache();
+    } else {
+      item.image = imageCache[cacheKey];
+      saveState();
+      render();
+      return;
+    }
+  }
+
+  item.image = { status: "loading", url: "", source: "" };
+  saveState();
+  render();
+
+  try {
+    const image = await findImage(item.name, { skipUrls: failedUrls });
+    if (runId !== hydrationRun || state.session?.id !== session.id) return;
+    item.image = image || { status: "missing", url: "", source: "" };
+    imageCache[cacheKey] = item.image;
+    saveImageCache();
+    saveState();
+    render();
+  } catch {
+    if (runId !== hydrationRun || state.session?.id !== session.id) return;
+    item.image = { status: "error", url: "", source: "" };
+    saveState();
+    render();
+  }
+}
+
+function copyResults() {
+  const text = resultText();
+  if (!text) return;
+  navigator.clipboard
+    ?.writeText(text)
+    .then(() => showToast("Results copied."))
+    .catch(() => {
+      downloadText("pairwise-ranking.txt", text, "text/plain");
+      showToast("Clipboard unavailable. Text file downloaded.");
+    });
+}
+
+function downloadCsv() {
+  const session = state.session;
+  if (!session) return;
+  const rows = [["rank", "name", "image_url", "image_source"]];
+  session.ranking.forEach((id, index) => {
+    const item = itemById(session, id);
+    if (!item) return;
+    rows.push([index + 1, item.name, item.image?.url || "", item.image?.source || ""]);
+  });
+  downloadText("pairwise-ranking.csv", rows.map(csvRow).join("\n"), "text/csv");
+}
+
+function downloadJson() {
+  if (!state.session) return;
+  const session = state.session;
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    prompt: session.prompt || DEFAULT_PROMPT,
+    complete: session.complete,
+    comparisons: session.comparisons,
+    ranking: session.ranking.map((id, index) => {
+      const item = itemById(session, id);
+      return {
+        rank: index + 1,
+        name: item?.name || "",
+        imageUrl: item?.image?.url || "",
+        imageSource: item?.image?.source || ""
+      };
+    }),
+    remainingItemCount: session.queue.length + (session.insertion ? 1 : 0)
+  };
+  downloadText("pairwise-ranking.json", JSON.stringify(payload, null, 2), "application/json");
+}
+
+function resultText() {
+  const session = state.session;
+  if (!session) return "";
+  return session.ranking
+    .map((id, index) => {
+      const item = itemById(session, id);
+      return item ? `${index + 1}. ${item.name}` : "";
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+function downloadText(filename, text, type) {
+  const blob = new Blob([text], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+function csvRow(values) {
+  return values
+    .map((value) => {
+      const text = String(value ?? "");
+      return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    })
+    .join(",");
+}
+
+function itemById(session, id) {
+  return session?.items.find((item) => item.id === id) || null;
+}
+
+function imageStatusText(item) {
+  if (item.image?.status === "loaded" && item.image.source) return item.image.source;
+  if (item.image?.status === "loading") return "Loading image";
+  if (item.image?.status === "missing") return "No public thumbnail";
+  if (item.image?.status === "error") return "Image unavailable";
+  return "Image queued";
+}
+
+function makeId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+function initials(name) {
+  const parts = String(name)
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const chars = parts.length > 1 ? [parts[0][0], parts[1][0]] : [parts[0]?.[0] || "?"];
+  return chars.join("").toLocaleUpperCase();
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
+function escapeAttribute(value) {
+  return escapeHtml(value).replace(/`/g, "&#096;");
+}
+
+function showToast(message) {
+  if (!app) return;
+  app.dataset.toast = message;
+  render();
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    delete app.dataset.toast;
+    render();
+  }, 2600);
+}

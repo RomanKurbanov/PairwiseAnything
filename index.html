@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="A browser-only pairwise ranking app with client-side image lookup, saved progress, and exportable results."
+    />
+    <title>Pairwise Ranker</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./src/styles.css" />
+  </head>
+  <body>
+    <noscript>
+      <main class="noscript">
+        <h1>Pairwise Ranker</h1>
+        <p>This app needs JavaScript enabled because all ranking and image lookup runs in your browser.</p>
+      </main>
+    </noscript>
+    <div id="app" class="app-shell" aria-live="polite"></div>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
