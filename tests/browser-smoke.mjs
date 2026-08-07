@@ -96,6 +96,15 @@ async function main() {
         await sleep(80);
         const toggledTheme = document.documentElement.dataset.theme;
         const savedTheme = JSON.parse(localStorage.getItem("pairwise-ranker-state-v1")).theme;
+        const resolverDefault = document.querySelector("#resolverProfileInput")?.value;
+        document.querySelector("#resolverProfileInput").value = "anime";
+        document.querySelector("#resolverProfileInput").dispatchEvent(new Event("change", { bubbles: true }));
+        await sleep(80);
+        const savedResolverAnime = JSON.parse(localStorage.getItem("pairwise-ranker-state-v1")).resolverProfile;
+        document.querySelector("#resolverProfileInput").value = "media";
+        document.querySelector("#resolverProfileInput").dispatchEvent(new Event("change", { bubbles: true }));
+        await sleep(80);
+        const savedResolverMedia = JSON.parse(localStorage.getItem("pairwise-ranker-state-v1")).resolverProfile;
 
         setInput("#itemsInput", "Alpha\\nBravo\\nCharlie\\nDelta");
         setInput("#promptInput", "Pick one");
@@ -166,6 +175,9 @@ async function main() {
           initialTheme,
           toggledTheme,
           savedTheme,
+          resolverDefault,
+          savedResolverAnime,
+          savedResolverMedia,
           hasSampleButton,
           manifestVersion: manifest.version,
           loadedStylesheet,
@@ -201,6 +213,9 @@ async function main() {
     assert.ok(run.comparisons >= 3);
     assert.notEqual(run.toggledTheme, run.initialTheme);
     assert.equal(run.savedTheme, run.toggledTheme);
+    assert.equal(run.resolverDefault, "media");
+    assert.equal(run.savedResolverAnime, "anime");
+    assert.equal(run.savedResolverMedia, "media");
 
     await navigate(cdp, sessionId, origin);
     await waitFor(cdp, sessionId, "document.body.textContent.includes('Ranking complete')");
@@ -212,7 +227,8 @@ async function main() {
         theme: JSON.parse(localStorage.getItem("pairwise-ranker-state-v1")).theme,
         documentTheme: document.documentElement.dataset.theme,
         rows: document.querySelectorAll(".ranking-row").length,
-        cards: document.querySelectorAll(".result-card").length
+        cards: document.querySelectorAll(".result-card").length,
+        resolverProfile: JSON.parse(localStorage.getItem("pairwise-ranker-state-v1")).resolverProfile
       })`
     );
 
@@ -220,6 +236,7 @@ async function main() {
     assert.equal(persisted.rows + persisted.cards, 4);
     assert.equal(persisted.theme, run.toggledTheme);
     assert.equal(persisted.documentTheme, run.toggledTheme);
+    assert.equal(persisted.resolverProfile, "media");
 
     const imported = await evaluate(
       cdp,

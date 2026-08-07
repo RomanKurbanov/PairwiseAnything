@@ -147,6 +147,11 @@ globalThis.fetch = async (url, options = {}) => {
 const preferredTvSource = await findImage("Shared Title");
 assert.match(preferredTvSource.source, /^TVMaze:/);
 assert.equal(preferredTvSource.url, "https://example.test/tvmaze-shared-title.jpg");
+const preferredAnimeSource = await findImage("Shared Title", {
+  sourceOrder: ["anilist", "tvmaze", "wikidata", "commons", "apple", "wikipediaExact", "wikipediaSearch"]
+});
+assert.match(preferredAnimeSource.source, /^AniList Anime:/);
+assert.equal(preferredAnimeSource.url, "https://example.test/anilist-shared-title.jpg");
 
 globalThis.fetch = async (url, options = {}) => {
   const text = String(url);

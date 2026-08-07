@@ -83,6 +83,7 @@ body {
 
 button,
 input,
+select,
 textarea {
   font: inherit;
   letter-spacing: 0;
@@ -154,6 +155,15 @@ img {
   display: grid;
   justify-items: end;
   gap: 8px;
+}
+
+.resolver-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 800;
 }
 
 .button {
@@ -305,7 +315,8 @@ img {
 }
 
 .textarea,
-.input {
+.input,
+.select {
   width: 100%;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -325,13 +336,27 @@ img {
   line-height: 1.4;
 }
 
-.input {
+.input,
+.select {
   min-height: 44px;
   padding: 0 12px;
 }
 
+.select {
+  cursor: pointer;
+}
+
+.compact-select {
+  width: auto;
+  max-width: 220px;
+  min-height: 40px;
+  font-size: 0.88rem;
+  font-weight: 800;
+}
+
 .textarea:focus,
-.input:focus {
+.input:focus,
+.select:focus {
   border-color: var(--teal);
   background: var(--input-focus-bg);
   box-shadow: 0 0 0 3px var(--focus-ring);
@@ -779,6 +804,15 @@ img {
     justify-items: start;
   }
 
+  .resolver-control {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .compact-select {
+    max-width: min(220px, 58vw);
+  }
+
   .app-shell[data-view="ranking"] {
     width: min(100% - 16px, 720px);
     min-height: 100svh;
@@ -822,10 +856,15 @@ img {
   }
 
   .app-shell[data-view="ranking"] .button,
-  .app-shell[data-view="ranking"] .theme-switch {
+  .app-shell[data-view="ranking"] .theme-switch,
+  .app-shell[data-view="ranking"] .compact-select {
     min-height: 34px;
     padding-inline: 10px;
     font-size: 0.82rem;
+  }
+
+  .app-shell[data-view="ranking"] .resolver-control {
+    font-size: 0.78rem;
   }
 
   .app-shell[data-view="ranking"] .theme-switch {

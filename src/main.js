@@ -3,7 +3,7 @@ const APP_ASSETS = globalThis.__PAIRWISE_APP_ASSETS__ || {};
 const resolverUrl = APP_ASSETS.resolver
   ? new URL(APP_ASSETS.resolver, document.baseURI).href
   : `./image-resolver.js?v=${encodeURIComponent(APP_VERSION)}`;
-const { canonicalImageUrl, findImage, isLikelyWrongImage } = await import(resolverUrl);
+const { DEFAULT_RESOLVER_ORDER, canonicalImageUrl, findImage, isLikelyWrongImage } = await import(resolverUrl);
 
 const STORAGE_KEY = "pairwise-ranker-state-v1";
 const IMAGE_CACHE_KEY = "pairwise-ranker-image-cache-v5";
@@ -11,6 +11,24 @@ const IMAGE_CACHE_VERSION_KEY = "pairwise-ranker-image-cache-app-version";
 const DEFAULT_PROMPT = "Which one do you prefer?";
 const SWIPE_THRESHOLD = 58;
 const MISSING_IMAGE_RETRY_MS = 5 * 60 * 1000;
+const DEFAULT_RESOLVER_PROFILE = "media";
+const RESOLVER_PROFILES = [
+  {
+    value: "media",
+    label: "Movie / TV / Anime",
+    sourceOrder: ["tvmaze", "anilist", "wikidata", "commons", "apple", "wikipediaExact", "wikipediaSearch"]
+  },
+  {
+    value: "anime",
+    label: "Anime / Manga first",
+    sourceOrder: ["anilist", "tvmaze", "wikidata", "commons", "apple", "wikipediaExact", "wikipediaSearch"]
+  },
+  {
+    value: "general",
+    label: "General sources first",
+    sourceOrder: ["wikidata", "commons", "tvmaze", "anilist", "apple", "wikipediaExact", "wikipediaSearch"]
+  }
+];
 const app = document.querySelector("#app");
 
 let toastTimer = 0;
@@ -26,6 +44,7 @@ const defaultState = {
   view: "setup",
   draftItems: "",
   prompt: "",
+  resolverProfile: DEFAULT_RESOLVER_PROFILE,
   resultView: "list",
   previewItemId: null,
   session: null
@@ -125,6 +144,7 @@ function normalizeLoadedState() {
   }
   state = { ...defaultState, ...state };
   state.theme = normalizeTheme(state.theme);
+  state.resolverProfile = normalizeResolverProfile(state.resolverProfile);
   applyTheme();
   if (state.session) {
     resetMismatchedSessionImages(state.session);
@@ -173,6 +193,7 @@ function renderShell(content, toolbar = "") {
         <p>Paste a list, compare two items at a time, and keep the full ranking saved on this device.</p>
       </div>
       <div class="topbar-actions">
+        ${renderResolverProfileSelect()}
         ${renderThemeSwitch()}
         <div class="toolbar" aria-label="Actions">${toolbar}</div>
       </div>
@@ -180,6 +201,19 @@ function renderShell(content, toolbar = "") {
     <input class="file-input" id="jsonImportInput" type="file" accept="application/json,.json" />
     ${content}
     ${renderToast()}
+  `;
+}
+
+function renderResolverProfileSelect() {
+  return `
+    <label class="resolver-control" for="resolverProfileInput">
+      <span>Image priority</span>
+      <select class="select compact-select" id="resolverProfileInput">
+        ${RESOLVER_PROFILES.map((profile) => `
+          <option value="${escapeAttribute(profile.value)}" ${state.resolverProfile === profile.value ? "selected" : ""}>${escapeHtml(profile.label)}</option>
+        `).join("")}
+      </select>
+    </label>
   `;
 }
 
@@ -484,10 +518,15 @@ function handleInput(event) {
 }
 
 function handleChange(event) {
-  if (event.target.id !== "jsonImportInput") return;
-  const file = event.target.files?.[0];
-  event.target.value = "";
-  importJsonFile(file);
+  if (event.target.id === "jsonImportInput") {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    importJsonFile(file);
+  }
+
+  if (event.target.id === "resolverProfileInput") {
+    setResolverProfile(event.target.value);
+  }
 }
 
 function handleClick(event) {
@@ -670,6 +709,31 @@ function applyTheme() {
   document.documentElement.dataset.theme = normalizeTheme(state.theme);
 }
 
+function normalizeResolverProfile(profile) {
+  return RESOLVER_PROFILES.some((option) => option.value === profile) ? profile : DEFAULT_RESOLVER_PROFILE;
+}
+
+function resolverSourceOrder() {
+  return RESOLVER_PROFILES.find((profile) => profile.value === state.resolverProfile)?.sourceOrder || DEFAULT_RESOLVER_ORDER;
+}
+
+function setResolverProfile(profile) {
+  const nextProfile = normalizeResolverProfile(profile);
+  if (state.resolverProfile === nextProfile) return;
+  state.resolverProfile = nextProfile;
+  imageCache = {};
+  try {
+    localStorage.removeItem(IMAGE_CACHE_KEY);
+  } catch {
+    // Cache invalidation is best-effort.
+  }
+  resetSessionImages(state.session);
+  saveState();
+  render();
+  hydrateCurrentSession();
+  showToast("Image priority updated. Re-fetching thumbnails.");
+}
+
 function updateSetupCount() {
   const input = document.querySelector("#itemsInput");
   const countEl = document.querySelector("#itemCount");
@@ -844,6 +908,7 @@ async function importJsonFile(file) {
   try {
     const payload = JSON.parse(await file.text());
     const session = sessionFromImportPayload(payload);
+    state.resolverProfile = normalizeResolverProfile(payload?.resolverProfile || payload?.session?.resolverProfile || state.resolverProfile);
     state.draftItems = session.items.map((item) => item.name).join("\n");
     state.prompt = session.prompt || "";
     state.session = session;
@@ -1142,7 +1207,7 @@ async function hydrateItem(session, item, runId) {
   render();
 
   try {
-    const image = await findImage(item.name, { skipUrls: failedUrls });
+    const image = await findImage(item.name, { skipUrls: failedUrls, sourceOrder: resolverSourceOrder() });
     if (runId !== hydrationRun || state.session?.id !== session.id) return;
     item.image = image || { status: "missing", url: "", source: "", attemptedAt: new Date().toISOString() };
     if (image?.url) {
@@ -1192,6 +1257,7 @@ function downloadJson() {
     format: "pairwise-ranker-export-v1",
     appVersion: APP_VERSION,
     exportedAt: new Date().toISOString(),
+    resolverProfile: state.resolverProfile,
     prompt: session.prompt || DEFAULT_PROMPT,
     complete: session.complete,
     comparisons: session.comparisons,
@@ -1216,6 +1282,7 @@ function exportSessionSnapshot(session) {
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
     prompt: session.prompt || "",
+    resolverProfile: state.resolverProfile,
     items: session.items.map((item) => ({
       id: item.id,
       name: item.name,

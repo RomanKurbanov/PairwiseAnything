@@ -1,5 +1,5 @@
 {
-  "version": "84ff324aea993096",
+  "version": "4e3c405301951a9d",
   "files": [
     "index.html",
     "src/image-resolver.js",
@@ -7,8 +7,8 @@
     "src/styles.css"
   ],
   "assets": {
-    "styles": "./src/styles.css?v=84ff324aea993096",
-    "main": "./src/main.js?v=84ff324aea993096",
-    "resolver": "./src/image-resolver.js?v=84ff324aea993096"
+    "styles": "./src/styles.css?v=4e3c405301951a9d",
+    "main": "./src/main.js?v=4e3c405301951a9d",
+    "resolver": "./src/image-resolver.js?v=4e3c405301951a9d"
   }
 }

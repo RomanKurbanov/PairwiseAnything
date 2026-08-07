@@ -3,6 +3,15 @@ const MIN_SEARCH_SCORE = 52;
 const MIN_CATALOG_SCORE = 70;
 const MIN_APPLE_SCORE = 100;
 const MIN_LEGACY_SOURCE_SCORE = 45;
+export const DEFAULT_RESOLVER_ORDER = [
+  "tvmaze",
+  "anilist",
+  "wikidata",
+  "commons",
+  "apple",
+  "wikipediaExact",
+  "wikipediaSearch"
+];
 const ANILIST_QUERY = `
   query PairwiseRankerMediaSearch($search: String) {
     anime: Page(perPage: 5) {
@@ -22,15 +31,7 @@ const ANILIST_QUERY = `
 
 export async function findImage(name, options = {}) {
   const skipUrls = new Set((options.skipUrls || []).map(canonicalImageUrl));
-  const resolvers = [
-    findTvMazeImage,
-    findAppleCatalogImage,
-    findAniListImage,
-    findWikidataImage,
-    findCommonsImage,
-    findWikipediaExactImage,
-    findWikipediaSearchImage
-  ];
+  const resolvers = orderedResolvers(options.sourceOrder);
 
   for (const resolver of resolvers) {
     try {
@@ -43,6 +44,22 @@ export async function findImage(name, options = {}) {
   }
 
   return null;
+}
+
+function orderedResolvers(sourceOrder = DEFAULT_RESOLVER_ORDER) {
+  const resolverMap = {
+    tvmaze: findTvMazeImage,
+    anilist: findAniListImage,
+    wikidata: findWikidataImage,
+    commons: findCommonsImage,
+    apple: findAppleCatalogImage,
+    wikipediaExact: findWikipediaExactImage,
+    wikipediaSearch: findWikipediaSearchImage
+  };
+  const keys = Array.isArray(sourceOrder) ? sourceOrder : DEFAULT_RESOLVER_ORDER;
+  const normalized = [...keys, ...DEFAULT_RESOLVER_ORDER]
+    .filter((key, index, list) => resolverMap[key] && list.indexOf(key) === index);
+  return normalized.map((key) => resolverMap[key]);
 }
 
 export function isLikelyWrongImage(name, image) {

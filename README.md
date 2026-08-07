@@ -7,6 +7,7 @@ A browser-only pairwise ranking app for sorting movies, shows, anime, ideas, pro
 - Multiline item input with duplicate cleanup.
 - Optional comparison prompt.
 - Client-side image lookup from public no-key sources, using lightweight thumbnails and local fallbacks.
+- Configurable image source priority, defaulting to Movie / TV / Anime with Apple Catalog kept as the last fallback before Wikipedia.
 - Human-friendly binary insertion pairwise sorting.
 - Keyboard controls: left/right arrows and A/D.
 - Tap and drag-card controls on mobile.
@@ -49,7 +50,7 @@ Deploys generate `app-manifest.json` with a hash of the published app files. The
 
 ## Image Lookup
 
-The browser queries dedicated media sources first: TVMaze show art, exact-title Apple catalog artwork for movies and other media, then AniList anime/manga covers. It then falls back through Wikidata Commons-media claims, Wikimedia Commons file search, exact Wikipedia article titles, and scored Wikipedia search. Fallback results must match the item title closely, so a movie or show should not inherit an image from an actor, director, episode, or related article just because that result was returned nearby in search. Requests use public browser-accessible endpoints and thumbnail-sized images where the source supports it. If an image URL fails to load, the app removes it from cache, skips it on retry, and looks for another source. If no usable image can be found or the network is unavailable, the app uses a deterministic local placeholder.
+The browser queries public sources in the selected priority order. The default Movie / TV / Anime profile checks TVMaze show art, AniList anime/manga covers, Wikidata Commons-media claims, Wikimedia Commons file search, Apple Catalog artwork, exact Wikipedia article titles, and scored Wikipedia search. Apple Catalog stays late in the chain because it is broad and can otherwise overmatch. Fallback results must match the item title closely, so a movie or show should not inherit an image from an actor, director, episode, or related article just because that result was returned nearby in search. Requests use public browser-accessible endpoints and thumbnail-sized images where the source supports it. If an image URL fails to load, the app removes it from cache, skips it on retry, and looks for another source. If no usable image can be found or the network is unavailable, the app uses a deterministic local placeholder.
 
 ## Data Storage
 
