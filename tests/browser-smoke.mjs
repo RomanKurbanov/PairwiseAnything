@@ -128,16 +128,25 @@ async function main() {
         const firstLeftRect = firstLeftCard.getBoundingClientRect();
         const startX = firstLeftRect.left + firstLeftRect.width / 2;
         const startY = firstLeftRect.top + firstLeftRect.height / 2;
-        const firePointer = (type, x, y) => {
+        const firePointer = (type, x, y, pointerId = 21) => {
           firstLeftCard.dispatchEvent(new PointerEvent(type, {
             bubbles: true,
             cancelable: true,
             clientX: x,
             clientY: y,
-            pointerId: 21,
+            pointerId,
             pointerType: "touch",
             isPrimary: true
           }));
+        };
+
+        firePointer("pointerdown", startX, startY, 31);
+        await sleep(420);
+        firePointer("pointerup", startX, startY, 31);
+        await sleep(40);
+        const longPressChoice = {
+          dragging: firstLeftCard.classList.contains("is-dragging"),
+          dragReady: firstLeftCard.classList.contains("is-drag-ready")
         };
 
         firePointer("pointerdown", startX, startY);
@@ -187,6 +196,7 @@ async function main() {
           loadedResolverModule,
           appVersion: globalThis.__PAIRWISE_APP_VERSION__,
           mobileLayout,
+          longPressChoice,
           cardDragChoice,
           body: document.body.textContent
         };
@@ -204,6 +214,8 @@ async function main() {
     assert.match(run.mobileLayout.hintText, /drag/i);
     assert.equal(run.mobileLayout.sideBySide, true);
     assert.equal(run.mobileLayout.cardsFitViewport, true);
+    assert.equal(run.longPressChoice.dragging, false);
+    assert.equal(run.longPressChoice.dragReady, false);
     assert.equal(run.cardDragChoice.dragReady, true);
     assert.equal(run.cardDragChoice.dragged, true);
     assert.equal(run.cardDragChoice.winnerAfterDrag, run.cardDragChoice.firstLeftName);

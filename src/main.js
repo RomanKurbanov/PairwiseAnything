@@ -462,7 +462,7 @@ function renderPreviewImage(item) {
 
 function renderImageContent(item) {
   if (item.image?.url) {
-    return `<img src="${escapeAttribute(item.image.url)}" data-image-id="${escapeAttribute(item.id)}" data-image-url="${escapeAttribute(item.image.url)}" alt="" loading="eager" decoding="async" referrerpolicy="no-referrer" />`;
+    return `<img src="${escapeAttribute(item.image.url)}" data-image-id="${escapeAttribute(item.id)}" data-image-url="${escapeAttribute(item.image.url)}" alt="" loading="eager" decoding="async" referrerpolicy="no-referrer" draggable="false" />`;
   }
   return `
     <span class="placeholder">
@@ -613,18 +613,14 @@ function handlePointerDown(event) {
   if (!state.session || state.view !== "ranking" || event.pointerType === "mouse") return;
   const card = event.target.closest(".choice-card[data-choice]");
   if (!card) return;
-  try {
-    card.setPointerCapture?.(event.pointerId);
-  } catch {
-    // Synthetic pointer events and some older browsers may not allow capture here.
-  }
   touchStart = {
     x: event.clientX,
     y: event.clientY,
     pointerId: event.pointerId,
     side: card.dataset.choice,
     card,
-    dragging: false
+    dragging: false,
+    captured: false
   };
 }
 
@@ -641,6 +637,14 @@ function handlePointerMove(event) {
   }
 
   event.preventDefault();
+  if (!touchStart.captured) {
+    try {
+      touchStart.card.setPointerCapture?.(event.pointerId);
+      touchStart.captured = true;
+    } catch {
+      // Synthetic pointer events and some older browsers may not allow capture here.
+    }
+  }
   touchStart.dragging = true;
   const towardOther = touchStart.side === "left" ? Math.max(0, dx) : Math.min(0, dx);
   const clamped = Math.max(-140, Math.min(140, towardOther));

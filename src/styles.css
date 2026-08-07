@@ -489,6 +489,9 @@ img {
     border-color var(--fast),
     box-shadow var(--fast),
     opacity var(--fast);
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  user-select: none;
 }
 
 .choice-card:hover,
@@ -522,6 +525,9 @@ img {
   height: 100%;
   object-fit: contain;
   background: var(--surface-2);
+  pointer-events: none;
+  -webkit-user-drag: none;
+  user-select: none;
 }
 
 .placeholder {
