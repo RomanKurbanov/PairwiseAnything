@@ -1088,11 +1088,18 @@ function importedImage(source = {}) {
   const url = cleanImportedText(source.imageUrl || source.url || image.url);
   const imageSource = cleanImportedText(source.imageSource || source.source || image.source);
   if (!url) return { status: "idle", url: "", source: "" };
-  return {
+  const imported = {
     status: "loaded",
     url,
     source: imageSource || "Imported JSON"
   };
+  if (source.imageEntity || image.entity) imported.entity = source.imageEntity || image.entity;
+  if (Number.isFinite(image.confidence)) imported.confidence = image.confidence;
+  if (Array.isArray(image.alternatives)) imported.alternatives = image.alternatives.slice(0, 5);
+  if (cleanImportedText(image.title)) imported.title = cleanImportedText(image.title);
+  if (cleanImportedText(image.match)) imported.match = cleanImportedText(image.match);
+  if (Number.isFinite(image.matchScore)) imported.matchScore = image.matchScore;
+  return imported;
 }
 
 function importedInsertion(insertion, idMap, rankingLength) {
@@ -1267,7 +1274,8 @@ function downloadJson() {
         rank: index + 1,
         name: item?.name || "",
         imageUrl: item?.image?.url || "",
-        imageSource: item?.image?.source || ""
+        imageSource: item?.image?.source || "",
+        imageEntity: item?.image?.entity || null
       };
     }),
     remainingItemCount: session.queue.length + (session.insertion ? 1 : 0),
@@ -1292,7 +1300,10 @@ function exportSessionSnapshot(session) {
         source: item.image?.source || "",
         title: item.image?.title || "",
         match: item.image?.match || "",
-        matchScore: Number.isFinite(item.image?.matchScore) ? item.image.matchScore : null
+        matchScore: Number.isFinite(item.image?.matchScore) ? item.image.matchScore : null,
+        confidence: Number.isFinite(item.image?.confidence) ? item.image.confidence : null,
+        entity: item.image?.entity || null,
+        alternatives: Array.isArray(item.image?.alternatives) ? item.image.alternatives.slice(0, 5) : []
       },
       failedImageUrls: importedStringList(item.failedImageUrls)
     })),
