@@ -107,12 +107,85 @@ assert.ok(
 );
 assert.equal(
   normalizeAppleArtworkUrl("https://is1-ssl.mzstatic.com/image/thumb/example/100x100bb.jpg"),
-  "https://is1-ssl.mzstatic.com/image/thumb/example/640x640bb.jpg"
+  "https://is1-ssl.mzstatic.com/image/thumb/example/1280x1280bb.jpg"
 );
 assert.equal(
   canonicalImageUrl("https://example.test/image.jpg?utm_source=test#fragment"),
   "https://example.test/image.jpg"
 );
+
+globalThis.fetch = async (url, options = {}) => {
+  const text = String(url);
+  if (text.includes("api.tvmaze.com")) {
+    return jsonResponse([
+      {
+        show: {
+          name: "Shared Title",
+          image: { medium: "https://example.test/tvmaze-shared-title.jpg" }
+        }
+      }
+    ]);
+  }
+  if (text.includes("graphql.anilist.co") && options.method === "POST") {
+    return jsonResponse({
+      data: {
+        anime: {
+          media: [
+            {
+              title: { romaji: "Shared Title", english: "Shared Title", native: "Shared Title" },
+              coverImage: { large: "https://example.test/anilist-shared-title.jpg" }
+            }
+          ]
+        },
+        manga: { media: [] }
+      }
+    });
+  }
+  throw new Error(`Unexpected URL before TVMaze match in resolver order test: ${text}`);
+};
+
+const preferredTvSource = await findImage("Shared Title");
+assert.match(preferredTvSource.source, /^TVMaze:/);
+assert.equal(preferredTvSource.url, "https://example.test/tvmaze-shared-title.jpg");
+
+globalThis.fetch = async (url, options = {}) => {
+  const text = String(url);
+  if (text.includes("api.tvmaze.com")) return jsonResponse([]);
+  if (text.includes("itunes.apple.com")) return jsonResponse({ results: [] });
+  if (text.includes("graphql.anilist.co") && options.method === "POST") {
+    return jsonResponse({
+      data: {
+        anime: {
+          media: [
+            {
+              title: { romaji: "Spirited Away", english: "Spirited Away", native: "千と千尋の神隠し" },
+              coverImage: { large: "https://example.test/anilist-spirited-away.jpg" }
+            }
+          ]
+        },
+        manga: { media: [] }
+      }
+    });
+  }
+  if (text.includes("en.wikipedia.org")) {
+    return jsonResponse({
+      query: {
+        pages: {
+          70091: {
+            title: "Spirited Away",
+            thumbnail: { source: "https://example.test/wikipedia-spirited-away.jpg" }
+          }
+        }
+      }
+    });
+  }
+  throw new Error(`Unexpected URL before AniList fallback match in resolver order test: ${text}`);
+};
+
+const preferredSpecificSource = await findImage("Spirited Away");
+assert.match(preferredSpecificSource.source, /^AniList Anime:/);
+assert.equal(preferredSpecificSource.url, "https://example.test/anilist-spirited-away.jpg");
+globalThis.fetch = originalFetch;
 
 const brokenSolarpunkUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/8/86/Earthship_Community_home_2_-_panoramio.jpg/960px-Earthship_Community_home_2_-_panoramio.jpg?utm_source=en.wikipedia.org";
 const fallbackSolarpunkUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9f/Solarpunk_Workshop.png/960px-Solarpunk_Workshop.png?utm_source=commons.wikimedia.org";

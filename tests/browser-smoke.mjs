@@ -31,6 +31,12 @@ async function main() {
 
     await cdp.send("Page.enable", {}, sessionId);
     await cdp.send("Runtime.enable", {}, sessionId);
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 700,
+      deviceScaleFactor: 3,
+      mobile: true
+    }, sessionId);
     await navigate(cdp, sessionId, origin);
     await evaluate(cdp, sessionId, seedStorageExpression());
     await waitFor(cdp, sessionId, "document.readyState === 'complete' && document.querySelector('#itemsInput')");
@@ -58,6 +64,49 @@ async function main() {
         document.querySelector('[data-action="start"]').click();
         await sleep(220);
 
+        const leftRect = document.querySelector('[data-choice="left"]').getBoundingClientRect();
+        const rightRect = document.querySelector('[data-choice="right"]').getBoundingClientRect();
+        const hint = document.querySelector(".interaction-hint");
+        const mobileLayout = {
+          view: document.querySelector("#app")?.dataset.view,
+          hintText: hint?.textContent || "",
+          hintVisible: hint ? getComputedStyle(hint).display !== "none" : false,
+          sideBySide: leftRect.right <= rightRect.left,
+          cardsFitViewport: Math.max(leftRect.bottom, rightRect.bottom) <= window.innerHeight + 1
+        };
+
+        const firstLeftCard = document.querySelector('[data-choice="left"]');
+        const firstLeftName = firstLeftCard.querySelector(".choice-name").textContent;
+        const firstLeftRect = firstLeftCard.getBoundingClientRect();
+        const startX = firstLeftRect.left + firstLeftRect.width / 2;
+        const startY = firstLeftRect.top + firstLeftRect.height / 2;
+        const firePointer = (type, x, y) => {
+          firstLeftCard.dispatchEvent(new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            clientX: x,
+            clientY: y,
+            pointerId: 21,
+            pointerType: "touch",
+            isPrimary: true
+          }));
+        };
+
+        firePointer("pointerdown", startX, startY);
+        firePointer("pointermove", startX + 96, startY + 2);
+        const draggedCardTransform = getComputedStyle(firstLeftCard).transform;
+        const dragReady = firstLeftCard.classList.contains("is-drag-ready");
+        firePointer("pointerup", startX + 96, startY + 2);
+        await sleep(220);
+        const savedAfterDrag = JSON.parse(localStorage.getItem("pairwise-ranker-state-v1"));
+        const winnerAfterDrag = savedAfterDrag.session.items.find((item) => item.id === savedAfterDrag.session.ranking[0])?.name;
+        const cardDragChoice = {
+          firstLeftName,
+          winnerAfterDrag,
+          dragReady,
+          dragged: draggedCardTransform !== "none"
+        };
+
         let guard = 0;
         while (document.querySelector('[data-choice="left"]') && guard < 12) {
           document.querySelector('[data-choice="left"]').click();
@@ -80,12 +129,22 @@ async function main() {
           toggledTheme,
           savedTheme,
           hasSampleButton,
+          mobileLayout,
+          cardDragChoice,
           body: document.body.textContent
         };
       }`
     );
 
     assert.equal(run.hasSampleButton, false);
+    assert.equal(run.mobileLayout.view, "ranking");
+    assert.equal(run.mobileLayout.hintVisible, true);
+    assert.match(run.mobileLayout.hintText, /drag/i);
+    assert.equal(run.mobileLayout.sideBySide, true);
+    assert.equal(run.mobileLayout.cardsFitViewport, true);
+    assert.equal(run.cardDragChoice.dragReady, true);
+    assert.equal(run.cardDragChoice.dragged, true);
+    assert.equal(run.cardDragChoice.winnerAfterDrag, run.cardDragChoice.firstLeftName);
     assert.equal(run.complete, true);
     assert.equal(run.rows, 4);
     assert.equal(run.cards, 4);
@@ -226,7 +285,7 @@ function seedStorageExpression() {
   );
   return `() => {
     localStorage.clear();
-    localStorage.setItem("pairwise-ranker-image-cache-v3", ${JSON.stringify(JSON.stringify(imageCache))});
+    localStorage.setItem("pairwise-ranker-image-cache-v5", ${JSON.stringify(JSON.stringify(imageCache))});
     location.reload();
   }`;
 }

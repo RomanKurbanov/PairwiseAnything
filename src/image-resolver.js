@@ -1,4 +1,4 @@
-const THUMB_SIZE = 640;
+const THUMB_SIZE = 1280;
 const MIN_SEARCH_SCORE = 52;
 const MIN_CATALOG_SCORE = 70;
 const MIN_APPLE_SCORE = 100;
@@ -23,13 +23,13 @@ const ANILIST_QUERY = `
 export async function findImage(name, options = {}) {
   const skipUrls = new Set((options.skipUrls || []).map(canonicalImageUrl));
   const resolvers = [
-    findWikipediaExactImage,
-    findWikipediaSearchImage,
-    findWikidataImage,
-    findAniListImage,
     findTvMazeImage,
+    findAppleCatalogImage,
+    findAniListImage,
+    findWikidataImage,
     findCommonsImage,
-    findAppleCatalogImage
+    findWikipediaExactImage,
+    findWikipediaSearchImage
   ];
 
   for (const resolver of resolvers) {

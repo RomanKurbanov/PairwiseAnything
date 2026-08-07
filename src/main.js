@@ -1,7 +1,7 @@
 import { canonicalImageUrl, findImage, isLikelyWrongImage } from "./image-resolver.js";
 
 const STORAGE_KEY = "pairwise-ranker-state-v1";
-const IMAGE_CACHE_KEY = "pairwise-ranker-image-cache-v3";
+const IMAGE_CACHE_KEY = "pairwise-ranker-image-cache-v5";
 const DEFAULT_PROMPT = "Which one do you prefer?";
 const SWIPE_THRESHOLD = 58;
 const app = document.querySelector("#app");
@@ -10,6 +10,7 @@ let toastTimer = 0;
 let pendingSide = null;
 let transitionTimer = 0;
 let touchStart = null;
+let suppressNextClick = false;
 let hydrationRun = 0;
 
 const defaultState = {
@@ -36,11 +37,10 @@ app.addEventListener("input", handleInput);
 app.addEventListener("mouseover", handlePreviewIntent);
 app.addEventListener("focusin", handlePreviewIntent);
 app.addEventListener("pointerdown", handlePointerDown);
+app.addEventListener("pointermove", handlePointerMove);
 app.addEventListener("pointerup", handlePointerUp);
 app.addEventListener("error", handleImageLoadError, true);
-app.addEventListener("pointercancel", () => {
-  touchStart = null;
-});
+app.addEventListener("pointercancel", resetTouchDrag);
 
 function loadState() {
   try {
@@ -104,12 +104,19 @@ function resetMismatchedSessionImages(session) {
 function render() {
   if (!app) return;
 
-  if (state.view === "ranking" && state.session) {
+  const activeView = state.view === "ranking" && state.session
+    ? "ranking"
+    : state.view === "results" && state.session
+      ? "results"
+      : "setup";
+  app.dataset.view = activeView;
+
+  if (activeView === "ranking") {
     app.innerHTML = renderRanking();
     return;
   }
 
-  if (state.view === "results" && state.session) {
+  if (activeView === "results") {
     app.innerHTML = renderResults();
     return;
   }
@@ -240,6 +247,7 @@ function renderRanking() {
           </div>
         </div>
         <h2 class="comparison-prompt">${escapeHtml(prompt)}</h2>
+        <p class="interaction-hint" id="gestureHelp">Drag a card over the other to choose it. Tap still works.</p>
         <section class="comparison-stage" aria-label="Current comparison">
           ${renderChoice(pair.left, "left")}
           <div class="versus" aria-hidden="true">VS</div>
@@ -260,14 +268,15 @@ function renderChoice(item, side) {
       class="choice-card ${selected ? "is-picked" : ""} ${dimmed ? "is-dimmed" : ""}"
       type="button"
       data-choice="${side}"
-      aria-describedby="keyboardHelp"
+      aria-describedby="keyboardHelp gestureHelp"
       aria-label="Choose ${escapeAttribute(item.name)}"
     >
       ${renderImageSlot(item)}
       <span class="choice-body">
         <span class="choice-meta">
           <span class="side-mark">${side === "left" ? "Left" : "Right"}</span>
-          <span>${imageStatusText(item)}</span>
+          <span class="drag-cue" aria-hidden="true">${side === "left" ? "Drag right" : "Drag left"}</span>
+          <span class="choice-source">${imageStatusText(item)}</span>
         </span>
         <span class="choice-name">${escapeHtml(item.name)}</span>
       </span>
@@ -431,6 +440,13 @@ function handleInput(event) {
 }
 
 function handleClick(event) {
+  if (suppressNextClick) {
+    suppressNextClick = false;
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+
   const choice = event.target.closest("[data-choice]");
   if (choice) {
     chooseSide(choice.dataset.choice);
@@ -511,25 +527,78 @@ function handleImageLoadError(event) {
 
 function handlePointerDown(event) {
   if (!state.session || state.view !== "ranking" || event.pointerType === "mouse") return;
-  const stage = event.target.closest(".comparison-stage");
-  if (!stage) return;
+  const card = event.target.closest(".choice-card[data-choice]");
+  if (!card) return;
+  try {
+    card.setPointerCapture?.(event.pointerId);
+  } catch {
+    // Synthetic pointer events and some older browsers may not allow capture here.
+  }
   touchStart = {
     x: event.clientX,
     y: event.clientY,
-    time: performance.now()
+    pointerId: event.pointerId,
+    side: card.dataset.choice,
+    card,
+    dragging: false
   };
+}
+
+function handlePointerMove(event) {
+  if (!touchStart || event.pointerId !== touchStart.pointerId || !touchStart.card) return;
+  const dx = event.clientX - touchStart.x;
+  const dy = event.clientY - touchStart.y;
+  const horizontal = Math.abs(dx);
+  const vertical = Math.abs(dy);
+  if (!touchStart.dragging && horizontal < 8 && vertical < 8) return;
+  if (vertical > horizontal * 1.2) {
+    resetTouchDrag();
+    return;
+  }
+
+  event.preventDefault();
+  touchStart.dragging = true;
+  const towardOther = touchStart.side === "left" ? Math.max(0, dx) : Math.min(0, dx);
+  const clamped = Math.max(-140, Math.min(140, towardOther));
+  const rotate = Math.max(-5, Math.min(5, clamped / 24));
+  touchStart.card.style.setProperty("--drag-x", `${clamped}px`);
+  touchStart.card.style.setProperty("--drag-rotate", `${rotate}deg`);
+  touchStart.card.classList.toggle("is-dragging", Math.abs(clamped) >= 1);
+  touchStart.card.classList.toggle("is-drag-ready", Math.abs(towardOther) >= SWIPE_THRESHOLD);
 }
 
 function handlePointerUp(event) {
   if (!touchStart || !state.session || state.view !== "ranking") {
-    touchStart = null;
+    resetTouchDrag();
     return;
   }
   const dx = event.clientX - touchStart.x;
   const dy = event.clientY - touchStart.y;
+  const side = touchStart.side;
+  const movedTowardOther = side === "left" ? dx > 0 : dx < 0;
+  const choseDraggedCard = movedTowardOther && Math.abs(dx) >= SWIPE_THRESHOLD && Math.abs(dx) > Math.abs(dy) * 1.2;
+  resetTouchDrag();
+  if (!choseDraggedCard) return;
+
+  suppressNextClick = true;
+  window.setTimeout(() => {
+    suppressNextClick = false;
+  }, 350);
+  chooseSide(side);
+}
+
+function resetTouchDrag() {
+  if (touchStart?.card) {
+    touchStart.card.classList.remove("is-dragging", "is-drag-ready");
+    touchStart.card.style.removeProperty("--drag-x");
+    touchStart.card.style.removeProperty("--drag-rotate");
+    try {
+      touchStart.card.releasePointerCapture?.(touchStart.pointerId);
+    } catch {
+      // Pointer capture may already be gone.
+    }
+  }
   touchStart = null;
-  if (Math.abs(dx) < SWIPE_THRESHOLD || Math.abs(dx) < Math.abs(dy) * 1.2) return;
-  chooseSide(dx < 0 ? "left" : "right");
 }
 
 function isTypingTarget(target) {
