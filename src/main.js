@@ -10,6 +10,7 @@ const IMAGE_CACHE_KEY = "pairwise-ranker-image-cache-v5";
 const IMAGE_CACHE_VERSION_KEY = "pairwise-ranker-image-cache-app-version";
 const DEFAULT_PROMPT = "Which one do you prefer?";
 const SWIPE_THRESHOLD = 58;
+const MISSING_IMAGE_RETRY_MS = 5 * 60 * 1000;
 const app = document.querySelector("#app");
 
 let toastTimer = 0;
@@ -1097,7 +1098,7 @@ async function hydrateCurrentSession() {
   const session = state.session;
   if (!session) return;
   const runId = ++hydrationRun;
-  const items = session.items.filter((item) => !item.image?.url && item.image?.status !== "missing" && item.image?.status !== "loading");
+  const items = session.items.filter((item) => !item.image?.url && item.image?.status !== "loading" && shouldHydrateImage(item));
   if (!items.length) return;
   let index = 0;
   const workerCount = Math.min(4, items.length);
@@ -1112,6 +1113,12 @@ async function hydrateCurrentSession() {
   await Promise.all(Array.from({ length: workerCount }, worker));
 }
 
+function shouldHydrateImage(item) {
+  if (item.image?.status !== "missing") return true;
+  const attemptedAt = new Date(item.image?.attemptedAt || 0).getTime();
+  return !Number.isFinite(attemptedAt) || Date.now() - attemptedAt >= MISSING_IMAGE_RETRY_MS;
+}
+
 async function hydrateItem(session, item, runId) {
   const cacheKey = item.name.toLocaleLowerCase();
   const failedUrls = item.failedImageUrls || [];
@@ -1119,7 +1126,7 @@ async function hydrateItem(session, item, runId) {
     const cachedUrlFailed = imageCache[cacheKey].url && failedUrls
       .map(canonicalImageUrl)
       .includes(canonicalImageUrl(imageCache[cacheKey].url));
-    if (cachedUrlFailed || isLikelyWrongImage(item.name, imageCache[cacheKey])) {
+    if (!imageCache[cacheKey].url || cachedUrlFailed || isLikelyWrongImage(item.name, imageCache[cacheKey])) {
       delete imageCache[cacheKey];
       saveImageCache();
     } else {
@@ -1137,8 +1144,12 @@ async function hydrateItem(session, item, runId) {
   try {
     const image = await findImage(item.name, { skipUrls: failedUrls });
     if (runId !== hydrationRun || state.session?.id !== session.id) return;
-    item.image = image || { status: "missing", url: "", source: "" };
-    imageCache[cacheKey] = item.image;
+    item.image = image || { status: "missing", url: "", source: "", attemptedAt: new Date().toISOString() };
+    if (image?.url) {
+      imageCache[cacheKey] = item.image;
+    } else {
+      delete imageCache[cacheKey];
+    }
     saveImageCache();
     saveState();
     render();
