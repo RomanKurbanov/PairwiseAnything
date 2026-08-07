@@ -220,6 +220,61 @@ async function main() {
     assert.equal(persisted.rows + persisted.cards, 4);
     assert.equal(persisted.theme, run.toggledTheme);
     assert.equal(persisted.documentTheme, run.toggledTheme);
+
+    const imported = await evaluate(
+      cdp,
+      sessionId,
+      `async () => {
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const payload = {
+          exportedAt: "2026-08-07T00:00:00.000Z",
+          prompt: "Imported prompt",
+          complete: true,
+          comparisons: 7,
+          ranking: [
+            {
+              rank: 1,
+              name: "Imported Alpha",
+              imageUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect width='20' height='20' fill='white'/%3E%3C/svg%3E",
+              imageSource: "Import Fixture"
+            },
+            {
+              rank: 2,
+              name: "Imported Beta",
+              imageUrl: "",
+              imageSource: ""
+            }
+          ],
+          remainingItemCount: 0
+        };
+        const input = document.querySelector("#jsonImportInput");
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([JSON.stringify(payload)], "pairwise-ranking.json", { type: "application/json" }));
+        input.files = transfer.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        await sleep(260);
+        const saved = JSON.parse(localStorage.getItem("pairwise-ranker-state-v1"));
+        return {
+          view: document.querySelector("#app")?.dataset.view,
+          prompt: saved.session.prompt,
+          complete: saved.session.complete,
+          ranking: saved.session.ranking.map((id) => saved.session.items.find((item) => item.id === id)?.name),
+          imageSource: saved.session.items.find((item) => item.name === "Imported Alpha")?.image?.source,
+          draftItems: saved.draftItems,
+          rowCount: document.querySelectorAll(".ranking-row").length,
+          toast: document.querySelector(".toast")?.textContent || ""
+        };
+      }`
+    );
+
+    assert.equal(imported.view, "results");
+    assert.equal(imported.prompt, "Imported prompt");
+    assert.equal(imported.complete, true);
+    assert.deepEqual(imported.ranking, ["Imported Alpha", "Imported Beta"]);
+    assert.equal(imported.imageSource, "Import Fixture");
+    assert.equal(imported.draftItems, "Imported Alpha\nImported Beta");
+    assert.equal(imported.rowCount, 2);
+    assert.match(imported.toast, /Imported 2 ranked items/);
     console.log("Browser smoke test passed: setup, comparisons, results, cards, and reload persistence work.");
 
     await cdp.close();

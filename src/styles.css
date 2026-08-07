@@ -342,6 +342,10 @@ img {
   color: var(--muted);
 }
 
+.file-input {
+  display: none;
+}
+
 .setup-actions {
   display: flex;
   flex-wrap: wrap;

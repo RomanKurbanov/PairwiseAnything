@@ -41,6 +41,7 @@ hydrateCurrentSession();
 document.addEventListener("keydown", handleKeyboard);
 app.addEventListener("click", handleClick);
 app.addEventListener("input", handleInput);
+app.addEventListener("change", handleChange);
 app.addEventListener("mouseover", handlePreviewIntent);
 app.addEventListener("focusin", handlePreviewIntent);
 app.addEventListener("pointerdown", handlePointerDown);
@@ -175,6 +176,7 @@ function renderShell(content, toolbar = "") {
         <div class="toolbar" aria-label="Actions">${toolbar}</div>
       </div>
     </header>
+    <input class="file-input" id="jsonImportInput" type="file" accept="application/json,.json" />
     ${content}
     ${renderToast()}
   `;
@@ -236,6 +238,7 @@ function renderSetup() {
             <div class="status-line" id="setupStatus">${count < 2 ? "Add at least two unique items." : `${count} items will be ranked.`}</div>
             <div class="setup-actions">
               <button class="button primary" type="button" data-action="start" ${count < 2 ? "disabled" : ""}>Start ranking</button>
+              <button class="button" type="button" data-action="import-json">Import JSON</button>
               <button class="button ghost" type="button" data-action="clear-setup">Clear</button>
             </div>
             <p class="small-note">Images are fetched directly by the browser from public image sources and saved as thumbnail URLs.</p>
@@ -269,6 +272,7 @@ function renderRanking() {
   const toolbar = `
     <button class="button" type="button" data-action="undo" ${session.history.length ? "" : "disabled"}>Undo</button>
     <button class="button" type="button" data-action="export-json">Export JSON</button>
+    <button class="button" type="button" data-action="import-json">Import JSON</button>
     <button class="button warning" type="button" data-action="reset">Reset</button>
   `;
 
@@ -335,6 +339,7 @@ function renderResults() {
     <button class="button" type="button" data-action="copy-results">Copy</button>
     <button class="button" type="button" data-action="export-csv">Export CSV</button>
     <button class="button" type="button" data-action="export-json">Export JSON</button>
+    <button class="button" type="button" data-action="import-json">Import JSON</button>
     <button class="button warning" type="button" data-action="reset">Reset</button>
   `;
 
@@ -477,6 +482,13 @@ function handleInput(event) {
   }
 }
 
+function handleChange(event) {
+  if (event.target.id !== "jsonImportInput") return;
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  importJsonFile(file);
+}
+
 function handleClick(event) {
   if (suppressNextClick) {
     suppressNextClick = false;
@@ -510,6 +522,7 @@ function handleClick(event) {
   if (action === "copy-results") copyResults();
   if (action === "export-csv") downloadCsv();
   if (action === "export-json") downloadJson();
+  if (action === "import-json") openJsonImport();
 }
 
 function handlePreviewIntent(event) {
@@ -821,6 +834,149 @@ function setResultView(view) {
   render();
 }
 
+function openJsonImport() {
+  document.querySelector("#jsonImportInput")?.click();
+}
+
+async function importJsonFile(file) {
+  if (!file) return;
+  try {
+    const payload = JSON.parse(await file.text());
+    const session = sessionFromImportPayload(payload);
+    state.draftItems = session.items.map((item) => item.name).join("\n");
+    state.prompt = session.prompt || "";
+    state.session = session;
+    state.previewItemId = session.ranking[0] || session.items[0]?.id || null;
+    state.resultView = "list";
+    state.view = session.complete ? "results" : "ranking";
+    rememberImportedImages(session.items);
+    saveState();
+    render();
+    hydrateCurrentSession();
+    showToast(session.complete ? `Imported ${session.items.length} ranked items.` : `Imported ${session.items.length} items in progress.`);
+  } catch {
+    showToast("Could not import JSON. Use a Pairwise Ranker JSON export.");
+  }
+}
+
+function sessionFromImportPayload(payload) {
+  if (payload?.session?.items) {
+    return sessionFromSnapshot(payload.session, payload.prompt || "");
+  }
+  return sessionFromRankingPayload(payload);
+}
+
+function sessionFromRankingPayload(payload) {
+  const rows = Array.isArray(payload?.ranking) ? payload.ranking : [];
+  const seen = new Set();
+  const sortedRows = rows
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => numericValue(a.row?.rank, a.index + 1) - numericValue(b.row?.rank, b.index + 1) || a.index - b.index);
+  const items = [];
+
+  for (const { row } of sortedRows) {
+    const name = cleanImportedName(row?.name || row?.title || row?.item);
+    const key = name.toLocaleLowerCase();
+    if (!name || seen.has(key)) continue;
+    seen.add(key);
+    items.push({
+      id: makeId(),
+      name,
+      image: importedImage(row)
+    });
+  }
+
+  if (!items.length) {
+    throw new Error("No ranking items in JSON.");
+  }
+
+  const now = new Date().toISOString();
+  return {
+    id: makeId(),
+    createdAt: importedDate(payload?.createdAt, now),
+    updatedAt: now,
+    prompt: cleanImportedText(payload?.prompt),
+    items,
+    ranking: items.map((item) => item.id),
+    queue: [],
+    insertion: null,
+    comparisons: numericValue(payload?.comparisons, Math.max(0, items.length - 1)),
+    complete: true,
+    completedAt: importedDate(payload?.completedAt || payload?.exportedAt, now),
+    history: []
+  };
+}
+
+function sessionFromSnapshot(rawSession, fallbackPrompt = "") {
+  const rawItems = Array.isArray(rawSession?.items) ? rawSession.items : [];
+  const idMap = new Map();
+  const seenNames = new Set();
+  const items = [];
+
+  for (const rawItem of rawItems) {
+    const name = cleanImportedName(rawItem?.name);
+    const key = name.toLocaleLowerCase();
+    if (!name || seenNames.has(key)) continue;
+    seenNames.add(key);
+    const id = makeId();
+    idMap.set(String(rawItem.id || id), id);
+    items.push({
+      id,
+      name,
+      image: importedImage(rawItem),
+      failedImageUrls: importedStringList(rawItem?.failedImageUrls).slice(-8)
+    });
+  }
+
+  if (!items.length) {
+    throw new Error("No session items in JSON.");
+  }
+
+  const allIds = items.map((item) => item.id);
+  let ranking = mapImportedIds(rawSession?.ranking, idMap).filter((id) => allIds.includes(id));
+  if (!ranking.length) ranking = [allIds[0]];
+
+  let insertion = importedInsertion(rawSession?.insertion, idMap, ranking.length);
+  const insertionId = insertion?.itemId || "";
+  let queue = mapImportedIds(rawSession?.queue, idMap)
+    .filter((id) => allIds.includes(id) && !ranking.includes(id) && id !== insertionId);
+
+  for (const id of allIds) {
+    if (!ranking.includes(id) && !queue.includes(id) && id !== insertionId) {
+      queue.push(id);
+    }
+  }
+
+  let complete = rawSession?.complete === true;
+  if (complete) {
+    ranking = [...ranking, ...allIds.filter((id) => !ranking.includes(id))];
+    queue = [];
+    insertion = null;
+  } else if (!insertion && !queue.length && ranking.length < allIds.length) {
+    queue = allIds.filter((id) => !ranking.includes(id));
+  } else if (ranking.length === allIds.length) {
+    complete = true;
+    queue = [];
+    insertion = null;
+  }
+
+  const now = new Date().toISOString();
+  return {
+    id: makeId(),
+    createdAt: importedDate(rawSession?.createdAt, now),
+    updatedAt: now,
+    prompt: cleanImportedText(rawSession?.prompt || fallbackPrompt),
+    items,
+    ranking,
+    queue,
+    insertion,
+    comparisons: numericValue(rawSession?.comparisons, 0),
+    complete,
+    completedAt: complete ? importedDate(rawSession?.completedAt, now) : null,
+    history: []
+  };
+}
+
 function clearSetup() {
   state.draftItems = "";
   state.prompt = "";
@@ -859,6 +1015,82 @@ function parseItems(raw) {
       seen.add(key);
       return true;
     });
+}
+
+function importedImage(source = {}) {
+  const image = source.image || {};
+  const url = cleanImportedText(source.imageUrl || source.url || image.url);
+  const imageSource = cleanImportedText(source.imageSource || source.source || image.source);
+  if (!url) return { status: "idle", url: "", source: "" };
+  return {
+    status: "loaded",
+    url,
+    source: imageSource || "Imported JSON"
+  };
+}
+
+function importedInsertion(insertion, idMap, rankingLength) {
+  if (!insertion?.itemId) return null;
+  const itemId = idMap.get(String(insertion.itemId));
+  if (!itemId) return null;
+  const low = clampInteger(insertion.low, 0, rankingLength);
+  const high = clampInteger(insertion.high, low, rankingLength);
+  return {
+    itemId,
+    low,
+    high,
+    candidateIndex: clampInteger(insertion.candidateIndex, low, Math.max(low, high - 1))
+  };
+}
+
+function rememberImportedImages(items) {
+  let changed = false;
+  for (const item of items) {
+    if (!item.image?.url) continue;
+    imageCache[item.name.toLocaleLowerCase()] = item.image;
+    changed = true;
+  }
+  if (changed) saveImageCache();
+}
+
+function mapImportedIds(ids, idMap) {
+  if (!Array.isArray(ids)) return [];
+  const seen = new Set();
+  return ids
+    .map((id) => idMap.get(String(id)))
+    .filter(Boolean)
+    .filter((id) => {
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+}
+
+function importedStringList(values) {
+  return Array.isArray(values) ? values.map(cleanImportedText).filter(Boolean) : [];
+}
+
+function cleanImportedName(value) {
+  return cleanImportedText(value).replace(/\s+/g, " ").trim();
+}
+
+function cleanImportedText(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function numericValue(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+function clampInteger(value, min, max) {
+  const number = Math.round(numericValue(value, min));
+  return Math.max(min, Math.min(max, number));
+}
+
+function importedDate(value, fallback) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? fallback : date.toISOString();
 }
 
 async function hydrateCurrentSession() {
@@ -946,6 +1178,8 @@ function downloadJson() {
   if (!state.session) return;
   const session = state.session;
   const payload = {
+    format: "pairwise-ranker-export-v1",
+    appVersion: APP_VERSION,
     exportedAt: new Date().toISOString(),
     prompt: session.prompt || DEFAULT_PROMPT,
     complete: session.complete,
@@ -959,9 +1193,39 @@ function downloadJson() {
         imageSource: item?.image?.source || ""
       };
     }),
-    remainingItemCount: session.queue.length + (session.insertion ? 1 : 0)
+    remainingItemCount: session.queue.length + (session.insertion ? 1 : 0),
+    session: exportSessionSnapshot(session)
   };
   downloadText("pairwise-ranking.json", JSON.stringify(payload, null, 2), "application/json");
+}
+
+function exportSessionSnapshot(session) {
+  return {
+    id: session.id,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    prompt: session.prompt || "",
+    items: session.items.map((item) => ({
+      id: item.id,
+      name: item.name,
+      image: {
+        status: item.image?.status || "idle",
+        url: item.image?.url || "",
+        source: item.image?.source || "",
+        title: item.image?.title || "",
+        match: item.image?.match || "",
+        matchScore: Number.isFinite(item.image?.matchScore) ? item.image.matchScore : null
+      },
+      failedImageUrls: importedStringList(item.failedImageUrls)
+    })),
+    ranking: [...session.ranking],
+    queue: [...session.queue],
+    insertion: session.insertion ? { ...session.insertion } : null,
+    comparisons: session.comparisons,
+    complete: session.complete,
+    completedAt: session.completedAt,
+    remainingItemCount: session.queue.length + (session.insertion ? 1 : 0)
+  };
 }
 
 function resultText() {
