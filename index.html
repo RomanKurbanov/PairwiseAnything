@@ -9,7 +9,6 @@
     />
     <title>Pairwise Ranker</title>
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="./src/styles.css" />
   </head>
   <body>
     <noscript>
@@ -19,6 +18,56 @@
       </main>
     </noscript>
     <div id="app" class="app-shell" aria-live="polite"></div>
-    <script type="module" src="./src/main.js"></script>
+    <script>
+      (() => {
+        const fallbackVersion = Date.now().toString(36);
+        const manifestUrl = new URL("./app-manifest.json", document.baseURI);
+        manifestUrl.searchParams.set("cache", fallbackVersion);
+
+        const versionedUrl = (path, version) => {
+          const url = new URL(path, document.baseURI);
+          url.searchParams.set("v", version);
+          return url.href;
+        };
+
+        const loadStylesheet = (href) => new Promise((resolve) => {
+          const link = document.createElement("link");
+          const timeout = window.setTimeout(resolve, 3000);
+          link.rel = "stylesheet";
+          link.href = href;
+          link.onload = () => {
+            window.clearTimeout(timeout);
+            resolve();
+          };
+          link.onerror = () => {
+            window.clearTimeout(timeout);
+            resolve();
+          };
+          document.head.append(link);
+        });
+
+        const loadModule = (src) => {
+          const script = document.createElement("script");
+          script.type = "module";
+          script.src = src;
+          document.body.append(script);
+        };
+
+        const boot = async (manifest = {}) => {
+          const version = String(manifest.version || fallbackVersion);
+          globalThis.__PAIRWISE_APP_VERSION__ = version;
+          await loadStylesheet(manifest.assets?.styles || versionedUrl("./src/styles.css", version));
+          loadModule(manifest.assets?.main || versionedUrl("./src/main.js", version));
+        };
+
+        fetch(manifestUrl, { cache: "no-store" })
+          .then((response) => {
+            if (!response.ok) throw new Error("Manifest unavailable");
+            return response.json();
+          })
+          .then(boot)
+          .catch(() => boot());
+      })();
+    </script>
   </body>
 </html>

@@ -15,9 +15,19 @@ const origin = `http://127.0.0.1:${port}`;
 try {
   const html = await fetch(`${origin}/`).then((response) => response.text());
   assert.match(html, /Pairwise Ranker/);
+  assert.match(html, /app-manifest\.json/);
+  assert.doesNotMatch(html, /<link[^>]+src\/styles\.css/);
+  assert.doesNotMatch(html, /<script[^>]+src=["']\.\/src\/main\.js/);
+
+  const manifest = await fetch(`${origin}/app-manifest.json?cache=test`).then((response) => response.json());
+  assert.match(manifest.version, /^[a-f0-9]{16}$/);
+  assert.equal(manifest.assets.styles, `./src/styles.css?v=${manifest.version}`);
+  assert.equal(manifest.assets.main, `./src/main.js?v=${manifest.version}`);
 
   const script = await fetch(`${origin}/src/main.js`).then((response) => response.text());
   const resolver = await fetch(`${origin}/src/image-resolver.js`).then((response) => response.text());
+  assert.match(script, /__PAIRWISE_APP_VERSION__/);
+  assert.match(script, /image-resolver\.js\?v=/);
   assert.match(script, /function createSession/);
   assert.match(script, /function applyChoice/);
   assert.match(script, /toggle-theme/);

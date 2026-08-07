@@ -43,6 +43,10 @@ The app can also be opened by serving this folder with any static web server.
 
 Because the app uses relative asset paths and has no build step, it works from either a user/organization Pages site or a project Pages path like `https://username.github.io/repo-name/`.
 
+## Cache Busting
+
+Deploys generate `app-manifest.json` with a hash of the published app files. The page fetches that manifest with a no-cache request, then loads CSS and JavaScript with `?v=<hash>` URLs so browsers pick up new files after each push. Run `npm run manifest` if you want to refresh the manifest locally without starting the preview server.
+
 ## Image Lookup
 
 The browser queries dedicated media sources first: TVMaze show art, exact-title Apple catalog artwork for movies and other media, then AniList anime/manga covers. It then falls back through Wikidata Commons-media claims, Wikimedia Commons file search, exact Wikipedia article titles, and scored Wikipedia search. Fallback results must match the item title closely, so a movie or show should not inherit an image from an actor, director, episode, or related article just because that result was returned nearby in search. Requests use public browser-accessible endpoints and thumbnail-sized images where the source supports it. If an image URL fails to load, the app removes it from cache, skips it on retry, and looks for another source. If no usable image can be found or the network is unavailable, the app uses a deterministic local placeholder.

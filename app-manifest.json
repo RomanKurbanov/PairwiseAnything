@@ -1,0 +1,13 @@
+{
+  "version": "3b7fd8fe03708a59",
+  "files": [
+    "index.html",
+    "src/image-resolver.js",
+    "src/main.js",
+    "src/styles.css"
+  ],
+  "assets": {
+    "styles": "./src/styles.css?v=3b7fd8fe03708a59",
+    "main": "./src/main.js?v=3b7fd8fe03708a59"
+  }
+}

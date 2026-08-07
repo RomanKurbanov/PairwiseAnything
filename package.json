@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "python3 -m http.server 4173",
-    "test": "node tests/smoke.mjs && node tests/image-resolver.mjs",
-    "test:browser": "node tests/browser-smoke.mjs"
+    "manifest": "node scripts/generate-app-manifest.mjs",
+    "dev": "npm run manifest && python3 -m http.server 4173",
+    "test": "npm run manifest && node tests/smoke.mjs && node tests/image-resolver.mjs",
+    "test:browser": "npm run manifest && node tests/browser-smoke.mjs"
   }
 }

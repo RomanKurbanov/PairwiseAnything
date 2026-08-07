@@ -37,6 +37,7 @@ jobs:
         run: |
           mkdir _site
           cp index.html _site/
+          cp app-manifest.json _site/
           cp -R src _site/src
           cp .nojekyll _site/
 

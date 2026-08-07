@@ -1,4 +1,6 @@
-import { canonicalImageUrl, findImage, isLikelyWrongImage } from "./image-resolver.js";
+const APP_VERSION = globalThis.__PAIRWISE_APP_VERSION__ || "";
+const resolverUrl = APP_VERSION ? `./image-resolver.js?v=${encodeURIComponent(APP_VERSION)}` : "./image-resolver.js";
+const { canonicalImageUrl, findImage, isLikelyWrongImage } = await import(resolverUrl);
 
 const STORAGE_KEY = "pairwise-ranker-state-v1";
 const IMAGE_CACHE_KEY = "pairwise-ranker-image-cache-v5";

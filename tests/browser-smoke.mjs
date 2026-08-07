@@ -53,6 +53,13 @@ async function main() {
         };
 
         const hasSampleButton = Boolean(document.querySelector('[data-action="load-sample"]'));
+        const manifest = await fetch("./app-manifest.json?cache=browser-smoke").then((response) => response.json());
+        const loadedStylesheet = [...document.styleSheets]
+          .map((sheet) => sheet.href || "")
+          .find((href) => href.includes("/src/styles.css"));
+        const loadedMainModule = [...document.scripts]
+          .map((script) => script.src || "")
+          .find((src) => src.includes("/src/main.js"));
         const initialTheme = document.documentElement.dataset.theme;
         document.querySelector('[data-action="toggle-theme"]').click();
         await sleep(80);
@@ -129,6 +136,10 @@ async function main() {
           toggledTheme,
           savedTheme,
           hasSampleButton,
+          manifestVersion: manifest.version,
+          loadedStylesheet,
+          loadedMainModule,
+          appVersion: globalThis.__PAIRWISE_APP_VERSION__,
           mobileLayout,
           cardDragChoice,
           body: document.body.textContent
@@ -137,6 +148,10 @@ async function main() {
     );
 
     assert.equal(run.hasSampleButton, false);
+    assert.match(run.manifestVersion, /^[a-f0-9]{16}$/);
+    assert.equal(run.appVersion, run.manifestVersion);
+    assert.match(run.loadedStylesheet, new RegExp(`[?&]v=${run.manifestVersion}(?:&|$)`));
+    assert.match(run.loadedMainModule, new RegExp(`[?&]v=${run.manifestVersion}(?:&|$)`));
     assert.equal(run.mobileLayout.view, "ranking");
     assert.equal(run.mobileLayout.hintVisible, true);
     assert.match(run.mobileLayout.hintText, /drag/i);
