@@ -56,6 +56,7 @@
         const boot = async (manifest = {}) => {
           const version = String(manifest.version || fallbackVersion);
           globalThis.__PAIRWISE_APP_VERSION__ = version;
+          globalThis.__PAIRWISE_APP_ASSETS__ = manifest.assets || {};
           await loadStylesheet(manifest.assets?.styles || versionedUrl("./src/styles.css", version));
           loadModule(manifest.assets?.main || versionedUrl("./src/main.js", version));
         };

@@ -45,7 +45,7 @@ Because the app uses relative asset paths and has no build step, it works from e
 
 ## Cache Busting
 
-Deploys generate `app-manifest.json` with a hash of the published app files. The page fetches that manifest with a no-cache request, then loads CSS and JavaScript with `?v=<hash>` URLs so browsers pick up new files after each push. Run `npm run manifest` if you want to refresh the manifest locally without starting the preview server.
+Deploys generate `app-manifest.json` with a hash of the published app files. The page fetches that manifest with a no-cache request, then loads CSS and JavaScript with `?v=<hash>` URLs so browsers pick up new files after each push. The app also loads the image resolver with the same hash and clears stored resolved image URLs when the app hash changes, so old Wikipedia-first thumbnails do not survive a new deploy. Run `npm run manifest` if you want to refresh the manifest locally without starting the preview server.
 
 ## Image Lookup
 

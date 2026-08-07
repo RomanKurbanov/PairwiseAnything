@@ -1,9 +1,13 @@
-const APP_VERSION = globalThis.__PAIRWISE_APP_VERSION__ || "";
-const resolverUrl = APP_VERSION ? `./image-resolver.js?v=${encodeURIComponent(APP_VERSION)}` : "./image-resolver.js";
+const APP_VERSION = String(globalThis.__PAIRWISE_APP_VERSION__ || Date.now().toString(36));
+const APP_ASSETS = globalThis.__PAIRWISE_APP_ASSETS__ || {};
+const resolverUrl = APP_ASSETS.resolver
+  ? new URL(APP_ASSETS.resolver, document.baseURI).href
+  : `./image-resolver.js?v=${encodeURIComponent(APP_VERSION)}`;
 const { canonicalImageUrl, findImage, isLikelyWrongImage } = await import(resolverUrl);
 
 const STORAGE_KEY = "pairwise-ranker-state-v1";
 const IMAGE_CACHE_KEY = "pairwise-ranker-image-cache-v5";
+const IMAGE_CACHE_VERSION_KEY = "pairwise-ranker-image-cache-app-version";
 const DEFAULT_PROMPT = "Which one do you prefer?";
 const SWIPE_THRESHOLD = 58;
 const app = document.querySelector("#app");
@@ -29,6 +33,7 @@ const defaultState = {
 let state = loadState();
 let imageCache = loadImageCache();
 
+invalidateImageStateForAppVersion();
 normalizeLoadedState();
 render();
 hydrateCurrentSession();
@@ -79,6 +84,37 @@ function saveImageCache() {
   } catch {
     // Cache writes are opportunistic.
   }
+}
+
+function invalidateImageStateForAppVersion() {
+  try {
+    const cachedVersion = localStorage.getItem(IMAGE_CACHE_VERSION_KEY);
+    if (cachedVersion === APP_VERSION) return;
+
+    imageCache = {};
+    localStorage.removeItem(IMAGE_CACHE_KEY);
+    localStorage.setItem(IMAGE_CACHE_VERSION_KEY, APP_VERSION);
+
+    if (resetSessionImages(state.session)) {
+      saveState();
+    }
+  } catch {
+    imageCache = {};
+    resetSessionImages(state.session);
+  }
+}
+
+function resetSessionImages(session) {
+  if (!session?.items?.length) return false;
+  let changed = false;
+  for (const item of session.items) {
+    if (item.image?.status !== "idle" || item.image?.url || item.image?.source || item.failedImageUrls?.length) {
+      item.image = { status: "idle", url: "", source: "" };
+      item.failedImageUrls = [];
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 function normalizeLoadedState() {

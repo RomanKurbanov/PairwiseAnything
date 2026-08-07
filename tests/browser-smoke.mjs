@@ -38,6 +38,34 @@ async function main() {
       mobile: true
     }, sessionId);
     await navigate(cdp, sessionId, origin);
+    await evaluate(cdp, sessionId, staleImageStateExpression());
+    await waitFor(
+      cdp,
+      sessionId,
+      `document.readyState === 'complete' && localStorage.getItem("pairwise-ranker-image-cache-app-version") === globalThis.__PAIRWISE_APP_VERSION__`
+    );
+    const invalidated = await evaluate(
+      cdp,
+      sessionId,
+      `() => {
+        const state = JSON.parse(localStorage.getItem("pairwise-ranker-state-v1"));
+        const cache = JSON.parse(localStorage.getItem("pairwise-ranker-image-cache-v5") || "{}");
+        return {
+          cacheKeys: Object.keys(cache),
+          version: localStorage.getItem("pairwise-ranker-image-cache-app-version"),
+          appVersion: globalThis.__PAIRWISE_APP_VERSION__,
+          oldUrlsRemaining: state.session.items.some((item) => String(item.image?.url || "").includes("old-wikipedia")),
+          staleSourcesRemaining: state.session.items.some((item) => String(item.image?.source || "").startsWith("Wikipedia:")),
+          failedUrlsRemaining: state.session.items.some((item) => item.failedImageUrls?.length)
+        };
+      }`
+    );
+    assert.deepEqual(invalidated.cacheKeys, []);
+    assert.equal(invalidated.version, invalidated.appVersion);
+    assert.equal(invalidated.oldUrlsRemaining, false);
+    assert.equal(invalidated.staleSourcesRemaining, false);
+    assert.equal(invalidated.failedUrlsRemaining, false);
+
     await evaluate(cdp, sessionId, seedStorageExpression());
     await waitFor(cdp, sessionId, "document.readyState === 'complete' && document.querySelector('#itemsInput')");
 
@@ -60,6 +88,9 @@ async function main() {
         const loadedMainModule = [...document.scripts]
           .map((script) => script.src || "")
           .find((src) => src.includes("/src/main.js"));
+        const loadedResolverModule = performance.getEntriesByType("resource")
+          .map((entry) => entry.name || "")
+          .find((src) => src.includes("/src/image-resolver.js"));
         const initialTheme = document.documentElement.dataset.theme;
         document.querySelector('[data-action="toggle-theme"]').click();
         await sleep(80);
@@ -139,6 +170,7 @@ async function main() {
           manifestVersion: manifest.version,
           loadedStylesheet,
           loadedMainModule,
+          loadedResolverModule,
           appVersion: globalThis.__PAIRWISE_APP_VERSION__,
           mobileLayout,
           cardDragChoice,
@@ -152,6 +184,7 @@ async function main() {
     assert.equal(run.appVersion, run.manifestVersion);
     assert.match(run.loadedStylesheet, new RegExp(`[?&]v=${run.manifestVersion}(?:&|$)`));
     assert.match(run.loadedMainModule, new RegExp(`[?&]v=${run.manifestVersion}(?:&|$)`));
+    assert.match(run.loadedResolverModule, new RegExp(`[?&]v=${run.manifestVersion}(?:&|$)`));
     assert.equal(run.mobileLayout.view, "ranking");
     assert.equal(run.mobileLayout.hintVisible, true);
     assert.match(run.mobileLayout.hintText, /drag/i);
@@ -301,6 +334,68 @@ function seedStorageExpression() {
   return `() => {
     localStorage.clear();
     localStorage.setItem("pairwise-ranker-image-cache-v5", ${JSON.stringify(JSON.stringify(imageCache))});
+    localStorage.setItem("pairwise-ranker-image-cache-app-version", globalThis.__PAIRWISE_APP_VERSION__);
+    location.reload();
+  }`;
+}
+
+function staleImageStateExpression() {
+  const staleState = {
+    version: 1,
+    theme: "dark",
+    view: "results",
+    draftItems: "Cache Probe Left\nCache Probe Right",
+    prompt: "Pick one",
+    resultView: "list",
+    previewItemId: "cache-probe-left",
+    session: {
+      id: "cache-probe-session",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      prompt: "Pick one",
+      items: [
+        {
+          id: "cache-probe-left",
+          name: "Cache Probe Left",
+          image: {
+            status: "loaded",
+            url: "https://example.test/old-wikipedia-left.jpg",
+            source: "Wikipedia: Cache Probe Left"
+          },
+          failedImageUrls: ["https://example.test/failed-left.jpg"]
+        },
+        {
+          id: "cache-probe-right",
+          name: "Cache Probe Right",
+          image: {
+            status: "loaded",
+            url: "https://example.test/old-wikipedia-right.jpg",
+            source: "Wikipedia: Cache Probe Right"
+          },
+          failedImageUrls: ["https://example.test/failed-right.jpg"]
+        }
+      ],
+      ranking: ["cache-probe-left", "cache-probe-right"],
+      queue: [],
+      insertion: null,
+      comparisons: 1,
+      complete: true,
+      completedAt: "2026-01-01T00:00:00.000Z",
+      history: []
+    }
+  };
+  const staleImageCache = {
+    "cache probe left": {
+      status: "loaded",
+      url: "https://example.test/old-wikipedia-left.jpg",
+      source: "Wikipedia: Cache Probe Left"
+    }
+  };
+  return `() => {
+    localStorage.clear();
+    localStorage.setItem("pairwise-ranker-state-v1", ${JSON.stringify(JSON.stringify(staleState))});
+    localStorage.setItem("pairwise-ranker-image-cache-v5", ${JSON.stringify(JSON.stringify(staleImageCache))});
+    localStorage.setItem("pairwise-ranker-image-cache-app-version", "stale-version");
     location.reload();
   }`;
 }

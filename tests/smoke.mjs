@@ -23,11 +23,14 @@ try {
   assert.match(manifest.version, /^[a-f0-9]{16}$/);
   assert.equal(manifest.assets.styles, `./src/styles.css?v=${manifest.version}`);
   assert.equal(manifest.assets.main, `./src/main.js?v=${manifest.version}`);
+  assert.equal(manifest.assets.resolver, `./src/image-resolver.js?v=${manifest.version}`);
 
   const script = await fetch(`${origin}/src/main.js`).then((response) => response.text());
   const resolver = await fetch(`${origin}/src/image-resolver.js`).then((response) => response.text());
   assert.match(script, /__PAIRWISE_APP_VERSION__/);
+  assert.match(script, /__PAIRWISE_APP_ASSETS__/);
   assert.match(script, /image-resolver\.js\?v=/);
+  assert.match(script, /IMAGE_CACHE_VERSION_KEY/);
   assert.match(script, /function createSession/);
   assert.match(script, /function applyChoice/);
   assert.match(script, /toggle-theme/);

@@ -26,7 +26,8 @@ const manifest = {
   files: appFiles,
   assets: {
     styles: `./src/styles.css?v=${version}`,
-    main: `./src/main.js?v=${version}`
+    main: `./src/main.js?v=${version}`,
+    resolver: `./src/image-resolver.js?v=${version}`
   }
 };
 
