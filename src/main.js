@@ -19,6 +19,7 @@ let transitionTimer = 0;
 let touchStart = null;
 let suppressNextClick = false;
 let hydrationRun = 0;
+let lastRefetchedTmdbCredential = "";
 
 const defaultState = {
   version: 1,
@@ -37,6 +38,7 @@ let imageCache = loadImageCache();
 
 invalidateImageStateForAppVersion();
 normalizeLoadedState();
+lastRefetchedTmdbCredential = state.tmdbCredential;
 render();
 hydrateCurrentSession();
 
@@ -502,6 +504,10 @@ function handleInput(event) {
     saveState();
   }
 
+  if (event.target.id === "tmdbCredentialInput") {
+    state.tmdbCredential = event.target.value.trim();
+    saveState();
+  }
 }
 
 function handleChange(event) {
@@ -512,7 +518,7 @@ function handleChange(event) {
   }
 
   if (event.target.id === "tmdbCredentialInput") {
-    setTmdbCredential(event.target.value);
+    setTmdbCredential(event.target.value, true);
   }
 }
 
@@ -700,10 +706,16 @@ function resolverSourceOrder() {
   return DEFAULT_RESOLVER_ORDER;
 }
 
-function setTmdbCredential(value) {
+function setTmdbCredential(value, forceRefetch = false) {
   const nextCredential = cleanImportedText(value);
-  if (state.tmdbCredential === nextCredential) return;
+  if (state.tmdbCredential === nextCredential && !forceRefetch) return;
   state.tmdbCredential = nextCredential;
+  if (lastRefetchedTmdbCredential === nextCredential) {
+    saveState();
+    render();
+    return;
+  }
+  lastRefetchedTmdbCredential = nextCredential;
   imageCache = {};
   try {
     localStorage.removeItem(IMAGE_CACHE_KEY);

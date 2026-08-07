@@ -2,6 +2,8 @@ const MIN_LEGACY_SOURCE_SCORE = 45;
 const AUTO_ACCEPT_CONFIDENCE = 0.9;
 const REVIEW_ACCEPT_CONFIDENCE = 0.7;
 const CLEAR_WIN_GAP = 0.12;
+const ANILIST_REQUEST_GAP_MS = 900;
+const ANILIST_RATE_LIMIT_BACKOFF_MS = 60 * 1000;
 export const DEFAULT_RESOLVER_ORDER = [
   "tmdb",
   "anilist"
@@ -32,6 +34,9 @@ const ANILIST_QUERY = `
     }
   }
 `;
+let aniListQueue = Promise.resolve();
+let lastAniListRequestAt = 0;
+let aniListBackoffUntil = 0;
 
 export async function findImage(name, options = {}) {
   const skipUrls = new Set((options.skipUrls || []).map(canonicalImageUrl));
@@ -45,16 +50,37 @@ export async function resolveImage(name, options = {}) {
   const skipUrls = options.skipUrls instanceof Set
     ? options.skipUrls
     : new Set((options.skipUrls || []).map(canonicalImageUrl));
-  const collected = await Promise.all(sourceKeys.map(async (sourceKey, sourceIndex) => {
-    try {
-      const candidates = await collectCandidates(sourceKey, hint, sourceIndex, options);
-      return candidates.filter((candidate) => candidate.posterUrl && !skipUrls.has(canonicalImageUrl(candidate.posterUrl)));
-    } catch {
-      // Individual source failures should not block the rest of the resolver.
-      return [];
-    }
-  }));
-  const candidates = collected.flat().map((candidate) => scoreCandidate(hint, candidate, sourceKeys));
+  const candidates = [];
+  const explicitAnime = hint.type === "anime" || hint.type === "manga";
+  const explicitMovieTv = hint.type === "movie" || hint.type === "tv";
+  const tmdbIndex = sourceKeys.indexOf("tmdb");
+  const aniListIndex = sourceKeys.indexOf("anilist");
+
+  if (!explicitAnime && tmdbIndex >= 0) {
+    candidates.push(...await safeCollectCandidates("tmdb", hint, tmdbIndex, options, skipUrls));
+    const tmdbResolution = rankResolution(name, hint, candidates, sourceKeys);
+    if (tmdbResolution.match || explicitMovieTv) return tmdbResolution;
+  }
+
+  if (aniListIndex >= 0 && !explicitMovieTv) {
+    candidates.push(...await safeCollectCandidates("anilist", hint, aniListIndex, options, skipUrls));
+  }
+
+  return rankResolution(name, hint, candidates, sourceKeys);
+}
+
+async function safeCollectCandidates(sourceKey, hint, sourceIndex, options, skipUrls) {
+  try {
+    const candidates = await collectCandidates(sourceKey, hint, sourceIndex, options);
+    return candidates.filter((candidate) => candidate.posterUrl && !skipUrls.has(canonicalImageUrl(candidate.posterUrl)));
+  } catch {
+    // Individual source failures should not block the rest of the resolver.
+    return [];
+  }
+}
+
+function rankResolution(input, hint, rawCandidates, sourceKeys) {
+  const candidates = rawCandidates.map((candidate) => scoreCandidate(hint, candidate, sourceKeys));
   const ranked = candidates
     .filter((candidate) => candidate.confidence >= REVIEW_ACCEPT_CONFIDENCE)
     .sort((a, b) => b.confidence - a.confidence || sourceKeys.indexOf(a.sourceKey) - sourceKeys.indexOf(b.sourceKey) || a.index - b.index);
@@ -68,7 +94,7 @@ export async function resolveImage(name, options = {}) {
   );
 
   return {
-    input: name,
+    input,
     hint,
     match: accepted ? candidateToMatch(top) : null,
     confidence: accepted ? roundConfidence(top.confidence) : 0,
@@ -104,7 +130,7 @@ export function isLikelyWrongImage(name, image) {
 }
 
 async function aniListCandidates(hint, sourceIndex) {
-  const data = await fetchJson("https://graphql.anilist.co", {
+  const data = await fetchAniListJson({
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -116,6 +142,28 @@ async function aniListCandidates(hint, sourceIndex) {
     ...(data.data?.anime?.media || []).map((item, index) => aniListCandidate(item, "anime", index, sourceIndex)),
     ...(data.data?.manga?.media || []).map((item, index) => aniListCandidate(item, "manga", index + 20, sourceIndex))
   ].filter(Boolean);
+}
+
+async function fetchAniListJson(options) {
+  if (Date.now() < aniListBackoffUntil) {
+    throw new Error("AniList is temporarily rate limited.");
+  }
+
+  const request = aniListQueue.then(async () => {
+    const waitMs = Math.max(0, ANILIST_REQUEST_GAP_MS - (Date.now() - lastAniListRequestAt));
+    if (waitMs) await delay(waitMs);
+    lastAniListRequestAt = Date.now();
+    try {
+      return await fetchJson("https://graphql.anilist.co", options);
+    } catch (error) {
+      if (isRateLimitLikeError(error)) {
+        aniListBackoffUntil = Date.now() + ANILIST_RATE_LIMIT_BACKOFF_MS;
+      }
+      throw error;
+    }
+  });
+  aniListQueue = request.catch(() => {});
+  return request;
 }
 
 function aniListCandidate(item, type, index, sourceIndex) {
@@ -211,7 +259,11 @@ async function fetchJson(url, options = {}) {
       headers: { Accept: "application/json", ...(options.headers || {}) },
       signal: controller.signal
     });
-    if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+    if (!response.ok) {
+      const error = new Error(`Request failed: ${response.status}`);
+      error.status = response.status;
+      throw error;
+    }
     return await response.json();
   } finally {
     globalThis.clearTimeout(timeout);
@@ -442,6 +494,14 @@ function roundConfidence(value) {
 
 function clamp01(value) {
   return Math.max(0, Math.min(1, Number(value) || 0));
+}
+
+function isRateLimitLikeError(error) {
+  return error?.status === 429 || error?.name === "AbortError";
+}
+
+function delay(ms) {
+  return new Promise((resolve) => globalThis.setTimeout(resolve, ms));
 }
 
 function scoreTitleList(name, titles) {

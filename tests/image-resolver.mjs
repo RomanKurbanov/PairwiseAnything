@@ -37,6 +37,7 @@ assert.deepEqual(parseMediaHint("Alien (1979)"), {
   year: 1979
 });
 
+let deathNoteAniListCalls = 0;
 globalThis.fetch = async (url, options = {}) => {
   const text = String(url);
   assert.equal(text.includes("api.themoviedb.org"), false);
@@ -158,6 +159,7 @@ globalThis.fetch = async (url, options = {}) => {
     });
   }
   if (text.includes("graphql.anilist.co") && options.method === "POST") {
+    deathNoteAniListCalls += 1;
     return jsonResponse({
       data: {
         anime: {
@@ -179,15 +181,17 @@ globalThis.fetch = async (url, options = {}) => {
   throw new Error(`Unexpected URL in ambiguous entity resolution test: ${text}`);
 };
 
-const ambiguousResolution = await resolveImage("Death Note", { tmdbCredential: "eyJtest-read-token" });
-assert.equal(ambiguousResolution.match, null);
-assert.equal(ambiguousResolution.confidence, 0);
-assert.equal(ambiguousResolution.alternatives.length, 2);
+const tmdbFirstResolution = await resolveImage("Death Note", { tmdbCredential: "eyJtest-read-token" });
+assert.equal(tmdbFirstResolution.match.provider, "tmdb");
+assert.equal(tmdbFirstResolution.match.type, "tv");
+assert.equal(tmdbFirstResolution.alternatives.length, 1);
+assert.equal(deathNoteAniListCalls, 0);
 
 const hintedResolution = await resolveImage("anime: Death Note", { tmdbCredential: "eyJtest-read-token" });
 assert.equal(hintedResolution.match.provider, "anilist");
 assert.equal(hintedResolution.match.type, "anime");
 assert.ok(hintedResolution.confidence >= 0.9);
+assert.equal(deathNoteAniListCalls, 1);
 globalThis.fetch = originalFetch;
 
 globalThis.fetch = async (url, options = {}) => {
