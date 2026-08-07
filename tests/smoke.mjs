@@ -35,12 +35,14 @@ try {
   assert.match(script, /function applyChoice/);
   assert.match(script, /toggle-theme/);
   assert.match(script, /localStorage/);
-  assert.match(resolver, /en\.wikipedia\.org\/w\/api\.php/);
-  assert.match(resolver, /www\.wikidata\.org\/w\/api\.php/);
   assert.match(resolver, /graphql\.anilist\.co/);
-  assert.match(resolver, /api\.tvmaze\.com/);
-  assert.match(resolver, /itunes\.apple\.com\/search/);
-  assert.match(resolver, /commons\.wikimedia\.org\/w\/api\.php/);
+  assert.match(resolver, /api\.themoviedb\.org\/3\/search\/multi/);
+  assert.match(resolver, /image\.tmdb\.org\/t\/p\/w780/);
+  assert.doesNotMatch(resolver, /en\.wikipedia\.org\/w\/api\.php/);
+  assert.doesNotMatch(resolver, /www\.wikidata\.org\/w\/api\.php/);
+  assert.doesNotMatch(resolver, /api\.tvmaze\.com/);
+  assert.doesNotMatch(resolver, /itunes\.apple\.com\/search/);
+  assert.doesNotMatch(resolver, /commons\.wikimedia\.org\/w\/api\.php/);
 
   const styles = await fetch(`${origin}/src/styles.css`).then((response) => response.text());
   assert.match(styles, /\[data-theme="dark"\]/);

@@ -6,8 +6,8 @@ A browser-only pairwise ranking app for sorting movies, shows, anime, ideas, pro
 
 - Multiline item input with duplicate cleanup.
 - Optional comparison prompt.
-- Client-side entity-style image lookup from public no-key sources, using lightweight thumbnails and local fallbacks.
-- Configurable image source priority, defaulting to Movie / TV / Anime with Apple Catalog kept as the last fallback before Wikipedia.
+- Client-side entity-style image lookup from AniList and TMDB, using lightweight thumbnails and local fallbacks.
+- Optional local TMDB key/token field for movie and TV posters.
 - Human-friendly binary insertion pairwise sorting.
 - Keyboard controls: left/right arrows and A/D.
 - Tap and drag-card controls on mobile.
@@ -17,7 +17,7 @@ A browser-only pairwise ranking app for sorting movies, shows, anime, ideas, pro
 - Numbered results with hover/focus image preview.
 - Optional horizontal result cards.
 - Reset, undo, copy, CSV export, JSON export, and JSON import.
-- No backend, build step, database, or API key.
+- No backend, build step, or database.
 
 ## Run Locally
 
@@ -46,11 +46,11 @@ Because the app uses relative asset paths and has no build step, it works from e
 
 ## Cache Busting
 
-Deploys generate `app-manifest.json` with a hash of the published app files. The page fetches that manifest with a no-cache request, then loads CSS and JavaScript with `?v=<hash>` URLs so browsers pick up new files after each push. The app also loads the image resolver with the same hash and clears stored resolved image URLs when the app hash changes, so old Wikipedia-first thumbnails do not survive a new deploy. Run `npm run manifest` if you want to refresh the manifest locally without starting the preview server.
+Deploys generate `app-manifest.json` with a hash of the published app files. The page fetches that manifest with a no-cache request, then loads CSS and JavaScript with `?v=<hash>` URLs so browsers pick up new files after each push. The app also loads the image resolver with the same hash and clears stored resolved image URLs when the app hash changes, so old thumbnails do not survive a resolver update. Run `npm run manifest` if you want to refresh the manifest locally without starting the preview server.
 
 ## Image Lookup
 
-The browser queries public sources in the selected priority order. The default Movie / TV / Anime profile checks TVMaze show art, AniList anime/manga covers, Wikidata Commons-media claims, Wikimedia Commons file search, Apple Catalog artwork, exact Wikipedia article titles, and scored Wikipedia search. Apple Catalog stays late because it is broad and can otherwise overmatch.
+The browser queries AniList for anime/manga covers and TMDB for movie/TV posters. AniList works without a key. TMDB requires a personal API key or read access token, entered in the `TMDB key` field and stored only in this browser's `localStorage`. JSON exports include whether a TMDB key was present, but never include the key itself.
 
 Lookup is treated as entity resolution rather than first-result search. Each source can return several candidates; the app normalizes titles, aliases, years, media type, source rank, and lightweight popularity signals, then accepts only confident matches or clear winners. Ambiguous titles can intentionally remain unresolved instead of showing a wrong image. You can add optional hints directly in the item list, such as `anime: Monster`, `tv: Dark`, `movie: Crash`, or `Alien (1979)`.
 

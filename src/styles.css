@@ -346,12 +346,18 @@ img {
   cursor: pointer;
 }
 
-.compact-select {
+.compact-select,
+.compact-input {
   width: auto;
   max-width: 220px;
   min-height: 40px;
   font-size: 0.88rem;
   font-weight: 800;
+}
+
+.compact-input {
+  width: 230px;
+  font-weight: 700;
 }
 
 .textarea:focus,
@@ -809,7 +815,8 @@ img {
     justify-content: space-between;
   }
 
-  .compact-select {
+  .compact-select,
+  .compact-input {
     max-width: min(220px, 58vw);
   }
 
@@ -857,10 +864,15 @@ img {
 
   .app-shell[data-view="ranking"] .button,
   .app-shell[data-view="ranking"] .theme-switch,
-  .app-shell[data-view="ranking"] .compact-select {
+  .app-shell[data-view="ranking"] .compact-select,
+  .app-shell[data-view="ranking"] .compact-input {
     min-height: 34px;
     padding-inline: 10px;
     font-size: 0.82rem;
+  }
+
+  .app-shell[data-view="ranking"] .compact-input {
+    width: min(180px, 42vw);
   }
 
   .app-shell[data-view="ranking"] .resolver-control {

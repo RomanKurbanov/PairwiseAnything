@@ -1,18 +1,10 @@
-const THUMB_SIZE = 1280;
-const MIN_SEARCH_SCORE = 52;
-const MIN_CATALOG_SCORE = 70;
 const MIN_LEGACY_SOURCE_SCORE = 45;
 const AUTO_ACCEPT_CONFIDENCE = 0.9;
 const REVIEW_ACCEPT_CONFIDENCE = 0.7;
 const CLEAR_WIN_GAP = 0.12;
 export const DEFAULT_RESOLVER_ORDER = [
-  "tvmaze",
-  "anilist",
-  "wikidata",
-  "commons",
-  "apple",
-  "wikipediaExact",
-  "wikipediaSearch"
+  "tmdb",
+  "anilist"
 ];
 const ANILIST_QUERY = `
   query PairwiseRankerMediaSearch($search: String) {
@@ -55,7 +47,7 @@ export async function resolveImage(name, options = {}) {
     : new Set((options.skipUrls || []).map(canonicalImageUrl));
   const collected = await Promise.all(sourceKeys.map(async (sourceKey, sourceIndex) => {
     try {
-      const candidates = await collectCandidates(sourceKey, hint, sourceIndex);
+      const candidates = await collectCandidates(sourceKey, hint, sourceIndex, options);
       return candidates.filter((candidate) => candidate.posterUrl && !skipUrls.has(canonicalImageUrl(candidate.posterUrl)));
     } catch {
       // Individual source failures should not block the rest of the resolver.
@@ -91,19 +83,14 @@ function orderedSourceKeys(sourceOrder = DEFAULT_RESOLVER_ORDER) {
     .filter((key, index, list) => sourceMap[key] && list.indexOf(key) === index);
 }
 
-function collectCandidates(sourceKey, hint, sourceIndex) {
-  return candidateSourceMap()[sourceKey](hint, sourceIndex);
+function collectCandidates(sourceKey, hint, sourceIndex, options) {
+  return candidateSourceMap()[sourceKey](hint, sourceIndex, options);
 }
 
 function candidateSourceMap() {
   return {
-    tvmaze: tvMazeCandidates,
-    anilist: aniListCandidates,
-    wikidata: wikidataCandidates,
-    commons: commonsCandidates,
-    apple: appleCatalogCandidates,
-    wikipediaExact: wikipediaExactCandidates,
-    wikipediaSearch: wikipediaSearchCandidates
+    tmdb: (hint, sourceIndex, options) => tmdbCandidates(hint, sourceIndex, options.tmdbCredential),
+    anilist: aniListCandidates
   };
 }
 
@@ -114,132 +101,6 @@ export function isLikelyWrongImage(name, image) {
 
   const title = image.title || image.source.replace(/^Wikipedia:\s*/i, "");
   return scorePageTitle(name, title) < MIN_LEGACY_SOURCE_SCORE;
-}
-
-async function wikipediaExactCandidates(hint, sourceIndex) {
-  const params = new URLSearchParams({
-    action: "query",
-    format: "json",
-    origin: "*",
-    titles: hint.title,
-    redirects: "1",
-    prop: "pageimages|pageprops",
-    piprop: "thumbnail|name",
-    pithumbsize: String(THUMB_SIZE),
-    pilicense: "any",
-    ppprop: "disambiguation"
-  });
-  const data = await fetchJson(`https://en.wikipedia.org/w/api.php?${params}`);
-  return imagePages(data)
-    .filter((candidate) => !isDisambiguation(candidate))
-    .slice(0, 5)
-    .map((page, index) => pageToCandidate(page, {
-      provider: "wikipedia",
-      providerLabel: "Wikipedia",
-      sourceKey: "wikipediaExact",
-      sourceIndex,
-      index,
-      match: "exact-title",
-      popularity: 0.25
-    }));
-}
-
-async function wikipediaSearchData(hint) {
-  const params = new URLSearchParams({
-    action: "query",
-    format: "json",
-    origin: "*",
-    generator: "search",
-    gsrsearch: mediaWikiSearchTerm(hint.title),
-    gsrlimit: "8",
-    prop: "pageimages|pageprops",
-    piprop: "thumbnail|name",
-    pithumbsize: String(THUMB_SIZE),
-    pilicense: "any",
-    ppprop: "disambiguation",
-    redirects: "1"
-  });
-  return fetchJson(`https://en.wikipedia.org/w/api.php?${params}`);
-}
-
-async function wikipediaSearchCandidates(hint, sourceIndex) {
-  const data = await wikipediaSearchData(hint);
-  return imagePages(data)
-    .filter((candidate) => !isDisambiguation(candidate))
-    .slice(0, 8)
-    .map((page, index) => pageToCandidate(page, {
-      provider: "wikipedia",
-      providerLabel: "Wikipedia",
-      sourceKey: "wikipediaSearch",
-      sourceIndex,
-      index: Number.isFinite(page.index) ? page.index : index + 20,
-      match: "search-title",
-      popularity: Math.max(0, 0.6 - (Number.isFinite(page.index) ? page.index : index) * 0.06)
-    }));
-}
-
-async function commonsSearchData(hint) {
-  const params = new URLSearchParams({
-    action: "query",
-    format: "json",
-    origin: "*",
-    generator: "search",
-    gsrsearch: mediaWikiSearchTerm(hint.title),
-    gsrnamespace: "6",
-    gsrlimit: "8",
-    prop: "imageinfo",
-    iiprop: "url",
-    iiurlwidth: String(THUMB_SIZE)
-  });
-  return fetchJson(`https://commons.wikimedia.org/w/api.php?${params}`);
-}
-
-async function commonsCandidates(hint, sourceIndex) {
-  const data = await commonsSearchData(hint);
-  return imagePages(data).slice(0, 8).map((page, index) => pageToCandidate(page, {
-    provider: "commons",
-    providerLabel: "Wikimedia Commons",
-    sourceKey: "commons",
-    sourceIndex,
-    index: Number.isFinite(page.index) ? page.index : index + 10,
-    match: "commons-title",
-    popularity: Math.max(0, 0.4 - (Number.isFinite(page.index) ? page.index : index) * 0.04)
-  }));
-}
-
-async function wikidataCandidates(hint, sourceIndex) {
-  const searchParams = new URLSearchParams({
-    action: "wbsearchentities",
-    format: "json",
-    origin: "*",
-    language: "en",
-    uselang: "en",
-    search: hint.title,
-    limit: "6"
-  });
-  const searchData = await fetchJson(`https://www.wikidata.org/w/api.php?${searchParams}`);
-  const candidates = await Promise.all((searchData.search || []).map(async (item, index) => {
-    if (!item?.id) return null;
-    const mediaFile = await firstWikidataMediaClaim(item.id);
-    if (!mediaFile) return null;
-    return {
-      id: item.id,
-      provider: "wikidata",
-      providerLabel: "Wikidata",
-      sourceKey: "wikidata",
-      sourceIndex,
-      index,
-      title: item.label || hint.title,
-      titles: [item.label, ...(item.aliases || [])],
-      type: "unknown",
-      year: extractYear(item.description),
-      posterUrl: commonsFileUrl(mediaFile),
-      source: `Wikidata: ${item.label || hint.title}`,
-      match: "wikidata-claim",
-      popularity: Math.max(0, 0.55 - index * 0.08)
-    };
-  }));
-  return candidates.filter(Boolean);
 }
 
 async function aniListCandidates(hint, sourceIndex) {
@@ -279,82 +140,66 @@ function aniListCandidate(item, type, index, sourceIndex) {
   };
 }
 
-async function tvMazeCandidates(hint, sourceIndex) {
-  const params = new URLSearchParams({ q: hint.title });
-  const data = await fetchJson(`https://api.tvmaze.com/search/shows?${params}`);
-  return (Array.isArray(data) ? data : [])
-    .map((candidate, index) => {
-      const show = candidate.show || {};
-      const posterUrl = show.image?.original || show.image?.medium || "";
-      if (!posterUrl || !show.name) return null;
-      return {
-        id: String(show.id || show.name),
-        provider: "tvmaze",
-        providerLabel: "TVMaze",
-        sourceKey: "tvmaze",
-        sourceIndex,
-        index,
-        title: show.name,
-        titles: [show.name],
-        type: "tv",
-        year: extractYear(show.premiered),
-        posterUrl,
-        source: `TVMaze: ${show.name}`,
-        match: "tvmaze-title",
-        popularity: popularityFromNumber(candidate.score, 20)
-      };
-    })
-    .filter(Boolean);
-}
-
-async function appleCatalogCandidates(hint, sourceIndex) {
+async function tmdbCandidates(hint, sourceIndex, credential = "") {
+  const auth = tmdbAuth(credential);
+  if (!auth) return [];
   const params = new URLSearchParams({
-    term: hint.title,
-    media: "all",
-    limit: "12"
+    query: hint.title,
+    include_adult: "false",
+    language: "en-US",
+    page: "1"
   });
-  const data = await fetchJson(`https://itunes.apple.com/search?${params}`);
+  if (auth.apiKey) params.set("api_key", auth.apiKey);
+  const data = await fetchJson(`https://api.themoviedb.org/3/search/multi?${params}`, auth.options);
   return (data.results || [])
-    .map((item, index) => appleCandidate(hint.title, item, index))
-    .filter(Boolean)
-    .map((candidate) => {
-      const rawUrl = candidate.item?.artworkUrl100 || candidate.item?.artworkUrl60 || candidate.item?.artworkUrl30 || "";
-      if (!rawUrl) return null;
-      return {
-        id: String(candidate.item.trackId || candidate.item.collectionId || candidate.title),
-        provider: "apple",
-        providerLabel: "Apple Catalog",
-        sourceKey: "apple",
-        sourceIndex,
-        index: candidate.index,
-        title: candidate.title,
-        titles: candidate.titles,
-        type: appleMediaType(candidate.item),
-        year: extractYear(candidate.item.releaseDate),
-        posterUrl: normalizeAppleArtworkUrl(rawUrl),
-        source: `Apple Catalog: ${candidate.title}`,
-        match: "apple-catalog-title",
-        popularity: 0.45
-      };
-    })
+    .filter((item) => item.media_type === "movie" || item.media_type === "tv")
+    .slice(0, 10)
+    .map((item, index) => tmdbCandidate(item, index, sourceIndex))
     .filter(Boolean);
 }
 
-async function firstWikidataMediaClaim(entityId) {
-  const properties = ["P18", "P154"];
-  for (const property of properties) {
-    const params = new URLSearchParams({
-      action: "wbgetclaims",
-      format: "json",
-      origin: "*",
-      entity: entityId,
-      property
-    });
-    const data = await fetchJson(`https://www.wikidata.org/w/api.php?${params}`);
-    const file = data.claims?.[property]?.find((claim) => claim.mainsnak?.datavalue?.value)?.mainsnak?.datavalue?.value;
-    if (file) return file;
+function tmdbCandidate(item, index, sourceIndex) {
+  if (!item.poster_path) return null;
+  const type = item.media_type === "tv" ? "tv" : "movie";
+  const title = type === "tv" ? item.name : item.title;
+  const originalTitle = type === "tv" ? item.original_name : item.original_title;
+  if (!title) return null;
+  return {
+    id: String(item.id || title),
+    provider: "tmdb",
+    providerLabel: "TMDB",
+    sourceKey: "tmdb",
+    sourceIndex,
+    index,
+    title,
+    titles: [title, originalTitle].filter(Boolean),
+    type,
+    year: extractYear(type === "tv" ? item.first_air_date : item.release_date),
+    posterUrl: tmdbPosterUrl(item.poster_path),
+    source: `TMDB ${type === "tv" ? "TV" : "Movie"}: ${title}`,
+    match: "tmdb-title",
+    popularity: popularityFromNumber(item.popularity, 1000)
+  };
+}
+
+function tmdbAuth(credential) {
+  const value = String(credential || "").trim();
+  if (!value) return null;
+  if (value.startsWith("eyJ") || value.length > 40) {
+    return {
+      options: {
+        headers: {
+          Authorization: value.startsWith("Bearer ") ? value : `Bearer ${value}`
+        }
+      }
+    };
   }
-  return "";
+  return { apiKey: value, options: {} };
+}
+
+function tmdbPosterUrl(path) {
+  const cleanPath = String(path || "").replace(/^\/+/, "");
+  return cleanPath ? `https://image.tmdb.org/t/p/w780/${cleanPath}` : "";
 }
 
 async function fetchJson(url, options = {}) {
@@ -371,31 +216,6 @@ async function fetchJson(url, options = {}) {
   } finally {
     globalThis.clearTimeout(timeout);
   }
-}
-
-export function pickBestImagePage(data, name, minScore = MIN_SEARCH_SCORE) {
-  const candidates = imagePages(data)
-    .filter((page) => !isDisambiguation(page))
-    .map((page) => ({
-      page,
-      score: scorePageTitle(name, page.title),
-      index: Number.isFinite(page.index) ? page.index : 999
-    }))
-    .filter((candidate) => candidate.score >= minScore)
-    .sort((a, b) => b.score - a.score || a.index - b.index);
-
-  return candidates[0]?.page || null;
-}
-
-export function pickBestTitledCandidate(candidates, name, minScore = MIN_CATALOG_SCORE) {
-  return candidates
-    .map((candidate) => ({
-      ...candidate,
-      score: candidate.score ?? scoreTitleList(name, candidate.titles),
-      index: Number.isFinite(candidate.index) ? candidate.index : 999
-    }))
-    .filter((candidate) => candidate.score >= minScore)
-    .sort((a, b) => b.score - a.score || a.index - b.index)[0] || null;
 }
 
 export function scorePageTitle(name, title) {
@@ -418,10 +238,6 @@ export function scorePageTitle(name, title) {
   return 0;
 }
 
-export function normalizeAppleArtworkUrl(url) {
-  return String(url || "").replace(/\/\d+x\d+bb\.(jpg|jpeg|png|webp)$/i, `/${THUMB_SIZE}x${THUMB_SIZE}bb.$1`);
-}
-
 export function canonicalImageUrl(url) {
   try {
     const parsed = new URL(url);
@@ -431,41 +247,6 @@ export function canonicalImageUrl(url) {
   } catch {
     return String(url || "").split(/[?#]/)[0];
   }
-}
-
-export function scoreAppleCatalogItem(name, item) {
-  return appleScore(name, item, appleTitles(item));
-}
-
-function imagePages(data) {
-  return Object.values(data?.query?.pages || {})
-    .filter((page) => page?.thumbnail?.source || page?.imageinfo?.[0]?.thumburl || page?.imageinfo?.[0]?.url)
-    .sort((a, b) => {
-      const aIndex = Number.isFinite(a.index) ? a.index : 999;
-      const bIndex = Number.isFinite(b.index) ? b.index : 999;
-      return aIndex - bIndex;
-    });
-}
-
-function pageToCandidate(page, options) {
-  const imageInfo = page.imageinfo?.[0];
-  const title = cleanPageTitle(page.title);
-  return {
-    id: String(page.pageid || page.title),
-    provider: options.provider,
-    providerLabel: options.providerLabel,
-    sourceKey: options.sourceKey,
-    sourceIndex: options.sourceIndex,
-    index: options.index,
-    title,
-    titles: [title],
-    type: "unknown",
-    year: extractYear(page.title),
-    posterUrl: page.thumbnail?.source || imageInfo?.thumburl || imageInfo?.url || "",
-    source: options.providerLabel === "Wikipedia" ? `Wikipedia: ${page.title}` : options.providerLabel,
-    match: options.match,
-    popularity: options.popularity || 0
-  };
 }
 
 function resolutionToImage(resolution) {
@@ -627,19 +408,9 @@ function normalizeMediaType(type) {
   return "";
 }
 
-function appleMediaType(item) {
-  if (item.kind === "feature-movie") return "movie";
-  if (item.kind === "tv-episode" || item.kind === "tv-season" || item.wrapperType === "collection") return "tv";
-  return "unknown";
-}
-
 function providerLabel(provider, type) {
+  if (provider === "tmdb") return type === "tv" ? "TMDB TV" : "TMDB Movie";
   if (provider === "anilist") return type === "manga" ? "AniList Manga" : "AniList Anime";
-  if (provider === "tvmaze") return "TVMaze";
-  if (provider === "wikidata") return "Wikidata";
-  if (provider === "commons") return "Wikimedia Commons";
-  if (provider === "apple") return "Apple Catalog";
-  if (provider === "wikipedia") return "Wikipedia";
   return provider;
 }
 
@@ -685,56 +456,6 @@ function titleValues(title) {
 
 function bestDisplayTitle(title) {
   return titleValues(title)[0] || "Untitled";
-}
-
-function appleCandidate(name, item, index) {
-  const title = item.trackName || item.collectionName || item.artistName;
-  const titles = appleTitles(item);
-  if (!title || !titles.length) return null;
-
-  return {
-    item,
-    title,
-    titles,
-    score: appleScore(name, item, titles),
-    index: index + appleMediaPenalty(item)
-  };
-}
-
-function appleTitles(item) {
-  return [item.trackName, item.collectionName, item.trackCensoredName, item.collectionCensoredName].filter(Boolean);
-}
-
-function appleScore(name, item, titles) {
-  const score = scoreTitleList(name, titles);
-
-  if (item.kind === "tv-episode") {
-    const collectionScore = scorePageTitle(name, item.collectionName || "");
-    return collectionScore >= MIN_CATALOG_SCORE ? Math.max(score, collectionScore) : Math.min(score, 50);
-  }
-
-  return score;
-}
-
-function appleMediaPenalty(item) {
-  if (item.kind === "feature-movie") return 0;
-  if (item.wrapperType === "collection" || item.kind === "tv-season") return 3;
-  if (item.wrapperType === "audiobook" || item.kind === "ebook") return 6;
-  if (item.kind === "song" || item.wrapperType === "track") return 12;
-  return 8;
-}
-
-function commonsFileUrl(filename) {
-  return `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(filename)}?width=${THUMB_SIZE}`;
-}
-
-function isDisambiguation(page) {
-  return Object.prototype.hasOwnProperty.call(page.pageprops || {}, "disambiguation");
-}
-
-function mediaWikiSearchTerm(name) {
-  const clean = String(name || "").replace(/[“”"]/g, " ").replace(/\s+/g, " ").trim();
-  return clean.includes(" ") ? `"${clean}"` : clean;
 }
 
 function stripParenthetical(text) {

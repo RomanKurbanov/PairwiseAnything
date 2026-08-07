@@ -11,24 +11,6 @@ const IMAGE_CACHE_VERSION_KEY = "pairwise-ranker-image-cache-app-version";
 const DEFAULT_PROMPT = "Which one do you prefer?";
 const SWIPE_THRESHOLD = 58;
 const MISSING_IMAGE_RETRY_MS = 5 * 60 * 1000;
-const DEFAULT_RESOLVER_PROFILE = "media";
-const RESOLVER_PROFILES = [
-  {
-    value: "media",
-    label: "Movie / TV / Anime",
-    sourceOrder: ["tvmaze", "anilist", "wikidata", "commons", "apple", "wikipediaExact", "wikipediaSearch"]
-  },
-  {
-    value: "anime",
-    label: "Anime / Manga first",
-    sourceOrder: ["anilist", "tvmaze", "wikidata", "commons", "apple", "wikipediaExact", "wikipediaSearch"]
-  },
-  {
-    value: "general",
-    label: "General sources first",
-    sourceOrder: ["wikidata", "commons", "tvmaze", "anilist", "apple", "wikipediaExact", "wikipediaSearch"]
-  }
-];
 const app = document.querySelector("#app");
 
 let toastTimer = 0;
@@ -44,7 +26,7 @@ const defaultState = {
   view: "setup",
   draftItems: "",
   prompt: "",
-  resolverProfile: DEFAULT_RESOLVER_PROFILE,
+  tmdbCredential: "",
   resultView: "list",
   previewItemId: null,
   session: null
@@ -144,7 +126,7 @@ function normalizeLoadedState() {
   }
   state = { ...defaultState, ...state };
   state.theme = normalizeTheme(state.theme);
-  state.resolverProfile = normalizeResolverProfile(state.resolverProfile);
+  state.tmdbCredential = cleanImportedText(state.tmdbCredential);
   applyTheme();
   if (state.session) {
     resetMismatchedSessionImages(state.session);
@@ -193,7 +175,7 @@ function renderShell(content, toolbar = "") {
         <p>Paste a list, compare two items at a time, and keep the full ranking saved on this device.</p>
       </div>
       <div class="topbar-actions">
-        ${renderResolverProfileSelect()}
+        ${renderTmdbCredentialControl()}
         ${renderThemeSwitch()}
         <div class="toolbar" aria-label="Actions">${toolbar}</div>
       </div>
@@ -204,15 +186,19 @@ function renderShell(content, toolbar = "") {
   `;
 }
 
-function renderResolverProfileSelect() {
+function renderTmdbCredentialControl() {
   return `
-    <label class="resolver-control" for="resolverProfileInput">
-      <span>Image priority</span>
-      <select class="select compact-select" id="resolverProfileInput">
-        ${RESOLVER_PROFILES.map((profile) => `
-          <option value="${escapeAttribute(profile.value)}" ${state.resolverProfile === profile.value ? "selected" : ""}>${escapeHtml(profile.label)}</option>
-        `).join("")}
-      </select>
+    <label class="resolver-control tmdb-control" for="tmdbCredentialInput">
+      <span>TMDB key</span>
+      <input
+        class="input compact-input"
+        id="tmdbCredentialInput"
+        type="password"
+        autocomplete="off"
+        spellcheck="false"
+        value="${escapeAttribute(state.tmdbCredential)}"
+        placeholder="optional for movies/TV"
+      />
     </label>
   `;
 }
@@ -515,6 +501,7 @@ function handleInput(event) {
     state.prompt = event.target.value;
     saveState();
   }
+
 }
 
 function handleChange(event) {
@@ -524,8 +511,8 @@ function handleChange(event) {
     importJsonFile(file);
   }
 
-  if (event.target.id === "resolverProfileInput") {
-    setResolverProfile(event.target.value);
+  if (event.target.id === "tmdbCredentialInput") {
+    setTmdbCredential(event.target.value);
   }
 }
 
@@ -709,18 +696,14 @@ function applyTheme() {
   document.documentElement.dataset.theme = normalizeTheme(state.theme);
 }
 
-function normalizeResolverProfile(profile) {
-  return RESOLVER_PROFILES.some((option) => option.value === profile) ? profile : DEFAULT_RESOLVER_PROFILE;
-}
-
 function resolverSourceOrder() {
-  return RESOLVER_PROFILES.find((profile) => profile.value === state.resolverProfile)?.sourceOrder || DEFAULT_RESOLVER_ORDER;
+  return DEFAULT_RESOLVER_ORDER;
 }
 
-function setResolverProfile(profile) {
-  const nextProfile = normalizeResolverProfile(profile);
-  if (state.resolverProfile === nextProfile) return;
-  state.resolverProfile = nextProfile;
+function setTmdbCredential(value) {
+  const nextCredential = cleanImportedText(value);
+  if (state.tmdbCredential === nextCredential) return;
+  state.tmdbCredential = nextCredential;
   imageCache = {};
   try {
     localStorage.removeItem(IMAGE_CACHE_KEY);
@@ -731,7 +714,7 @@ function setResolverProfile(profile) {
   saveState();
   render();
   hydrateCurrentSession();
-  showToast("Image priority updated. Re-fetching thumbnails.");
+  showToast("TMDB key updated. Re-fetching thumbnails.");
 }
 
 function updateSetupCount() {
@@ -908,7 +891,6 @@ async function importJsonFile(file) {
   try {
     const payload = JSON.parse(await file.text());
     const session = sessionFromImportPayload(payload);
-    state.resolverProfile = normalizeResolverProfile(payload?.resolverProfile || payload?.session?.resolverProfile || state.resolverProfile);
     state.draftItems = session.items.map((item) => item.name).join("\n");
     state.prompt = session.prompt || "";
     state.session = session;
@@ -1214,7 +1196,11 @@ async function hydrateItem(session, item, runId) {
   render();
 
   try {
-    const image = await findImage(item.name, { skipUrls: failedUrls, sourceOrder: resolverSourceOrder() });
+    const image = await findImage(item.name, {
+      skipUrls: failedUrls,
+      sourceOrder: resolverSourceOrder(),
+      tmdbCredential: state.tmdbCredential
+    });
     if (runId !== hydrationRun || state.session?.id !== session.id) return;
     item.image = image || { status: "missing", url: "", source: "", attemptedAt: new Date().toISOString() };
     if (image?.url) {
@@ -1264,7 +1250,7 @@ function downloadJson() {
     format: "pairwise-ranker-export-v1",
     appVersion: APP_VERSION,
     exportedAt: new Date().toISOString(),
-    resolverProfile: state.resolverProfile,
+    hasTmdbCredential: Boolean(state.tmdbCredential),
     prompt: session.prompt || DEFAULT_PROMPT,
     complete: session.complete,
     comparisons: session.comparisons,
@@ -1290,7 +1276,7 @@ function exportSessionSnapshot(session) {
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
     prompt: session.prompt || "",
-    resolverProfile: state.resolverProfile,
+    hasTmdbCredential: Boolean(state.tmdbCredential),
     items: session.items.map((item) => ({
       id: item.id,
       name: item.name,
