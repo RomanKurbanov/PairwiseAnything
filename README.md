@@ -16,6 +16,7 @@ A browser-only pairwise ranking app for sorting movies, shows, anime, ideas, pro
 - Persistent light/dark mode switch.
 - Numbered results with hover/focus image preview.
 - Optional horizontal result cards.
+- Append new items to a completed ranking and place them with new pairwise comparisons.
 - Reset, undo, copy, CSV export, JSON export, and JSON import.
 - No backend, build step, or database.
 

@@ -123,13 +123,13 @@ async function main() {
           cardsFitViewport: Math.max(leftRect.bottom, rightRect.bottom) <= window.innerHeight + 1
         };
 
-        const firstLeftCard = document.querySelector('[data-choice="left"]');
+        let firstLeftCard = document.querySelector('[data-choice="left"]');
         const firstLeftName = firstLeftCard.querySelector(".choice-name").textContent;
-        const firstLeftRect = firstLeftCard.getBoundingClientRect();
+        let firstLeftRect = firstLeftCard.getBoundingClientRect();
         const startX = firstLeftRect.left + firstLeftRect.width / 2;
         const startY = firstLeftRect.top + firstLeftRect.height / 2;
-        const firePointer = (type, x, y, pointerId = 21) => {
-          firstLeftCard.dispatchEvent(new PointerEvent(type, {
+        const firePointer = (target, type, x, y, pointerId = 21) => {
+          target.dispatchEvent(new PointerEvent(type, {
             bubbles: true,
             cancelable: true,
             clientX: x,
@@ -140,20 +140,24 @@ async function main() {
           }));
         };
 
-        firePointer("pointerdown", startX, startY, 31);
+        firePointer(firstLeftCard, "pointerdown", startX, startY, 31);
         await sleep(420);
-        firePointer("pointerup", startX, startY, 31);
+        firePointer(firstLeftCard, "pointerup", startX, startY, 31);
         await sleep(40);
         const longPressChoice = {
           dragging: firstLeftCard.classList.contains("is-dragging"),
           dragReady: firstLeftCard.classList.contains("is-drag-ready")
         };
 
-        firePointer("pointerdown", startX, startY);
-        firePointer("pointermove", startX + 96, startY + 2);
+        firstLeftCard = document.querySelector('[data-choice="left"]');
+        firstLeftRect = firstLeftCard.getBoundingClientRect();
+        const dragStartX = firstLeftRect.left + firstLeftRect.width / 2;
+        const dragStartY = firstLeftRect.top + firstLeftRect.height / 2;
+        firePointer(firstLeftCard, "pointerdown", dragStartX, dragStartY);
+        firePointer(firstLeftCard, "pointermove", dragStartX + 96, dragStartY + 2);
         const draggedCardTransform = getComputedStyle(firstLeftCard).transform;
         const dragReady = firstLeftCard.classList.contains("is-drag-ready");
-        firePointer("pointerup", startX + 96, startY + 2);
+        firePointer(firstLeftCard, "pointerup", dragStartX + 96, dragStartY + 2);
         await sleep(220);
         const savedAfterDrag = JSON.parse(localStorage.getItem("pairwise-ranker-state-v1"));
         const winnerAfterDrag = savedAfterDrag.session.items.find((item) => item.id === savedAfterDrag.session.ranking[0])?.name;
@@ -171,12 +175,33 @@ async function main() {
           guard += 1;
         }
 
+        const savedBeforeAppend = JSON.parse(localStorage.getItem("pairwise-ranker-state-v1"));
+        const rowsBeforeAppend = document.querySelectorAll(".ranking-row").length;
+        setInput("#appendItemsInput", "Echo\\nAlpha");
+        await sleep(80);
+        const appendStatus = document.querySelector("#appendStatus")?.textContent || "";
+        document.querySelector('[data-action="append-items"]').click();
+        await sleep(220);
+        const afterAppendStart = JSON.parse(localStorage.getItem("pairwise-ranker-state-v1"));
+        let appendGuard = 0;
+        while (document.querySelector('[data-choice="left"]') && appendGuard < 8) {
+          document.querySelector('[data-choice="left"]').click();
+          await sleep(190);
+          appendGuard += 1;
+        }
+
         const saved = JSON.parse(localStorage.getItem("pairwise-ranker-state-v1"));
         const rows = document.querySelectorAll(".ranking-row").length;
         document.querySelector('[data-action="view-cards"]').click();
         await sleep(80);
         const cards = document.querySelectorAll(".result-card").length;
         return {
+          completeBeforeAppend: savedBeforeAppend.session.complete,
+          rowsBeforeAppend,
+          appendStatus,
+          appendStartedRanking: afterAppendStart.view === "ranking" && afterAppendStart.session.complete === false,
+          appendedItemCount: saved.session.items.length,
+          appendedNames: saved.session.items.map((item) => item.name),
           complete: saved.session.complete,
           comparisons: saved.session.comparisons,
           rows,
@@ -219,9 +244,15 @@ async function main() {
     assert.equal(run.cardDragChoice.dragReady, true);
     assert.equal(run.cardDragChoice.dragged, true);
     assert.equal(run.cardDragChoice.winnerAfterDrag, run.cardDragChoice.firstLeftName);
+    assert.equal(run.completeBeforeAppend, true);
+    assert.equal(run.rowsBeforeAppend, 4);
+    assert.match(run.appendStatus, /1 new, 1 already ranked/);
+    assert.equal(run.appendStartedRanking, true);
+    assert.equal(run.appendedItemCount, 5);
+    assert.ok(run.appendedNames.includes("Echo"));
     assert.equal(run.complete, true);
-    assert.equal(run.rows, 4);
-    assert.equal(run.cards, 4);
+    assert.equal(run.rows, 5);
+    assert.equal(run.cards, 5);
     assert.match(run.body, /Ranking complete/);
     assert.match(run.title, /Pairwise Ranker/);
     assert.ok(run.comparisons >= 3);
@@ -248,7 +279,7 @@ async function main() {
     );
 
     assert.equal(persisted.complete, true);
-    assert.equal(persisted.rows + persisted.cards, 4);
+    assert.equal(persisted.rows + persisted.cards, 5);
     assert.equal(persisted.theme, run.toggledTheme);
     assert.equal(persisted.documentTheme, run.toggledTheme);
     assert.equal(persisted.tmdbCredential, "");

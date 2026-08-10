@@ -759,6 +759,59 @@ img {
   padding: 12px;
 }
 
+.append-panel {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.45fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  margin-top: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 16px;
+  box-shadow: var(--shadow);
+}
+
+.append-copy {
+  display: grid;
+  gap: 6px;
+}
+
+.append-copy h2,
+.append-copy p {
+  margin: 0;
+}
+
+.append-copy h2 {
+  color: var(--ink);
+  font-size: 1.15rem;
+  line-height: 1.1;
+}
+
+.append-copy p {
+  color: var(--muted);
+  font-size: 0.92rem;
+  line-height: 1.4;
+  font-weight: 700;
+}
+
+.append-form {
+  display: grid;
+  gap: 10px;
+}
+
+.append-textarea {
+  min-height: 108px;
+}
+
+.append-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+}
+
 .toast {
   position: fixed;
   right: 18px;
@@ -800,7 +853,8 @@ img {
 
   .topbar,
   .setup-grid,
-  .results-layout {
+  .results-layout,
+  .append-panel {
     grid-template-columns: 1fr;
   }
 

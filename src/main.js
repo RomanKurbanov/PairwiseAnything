@@ -26,6 +26,7 @@ const defaultState = {
   theme: getInitialTheme(),
   view: "setup",
   draftItems: "",
+  appendItems: "",
   prompt: "",
   tmdbCredential: "",
   resultView: "list",
@@ -366,9 +367,10 @@ function renderResults() {
     <button class="button warning" type="button" data-action="reset">Reset</button>
   `;
 
-  const body = state.resultView === "cards"
+  const resultBody = state.resultView === "cards"
     ? renderResultCards(rankedItems)
     : renderResultList(rankedItems, preview);
+  const body = `${resultBody}${renderAppendPanel(session)}`;
 
   return renderShell(
     `
@@ -387,6 +389,36 @@ function renderResults() {
     `,
     toolbar
   );
+}
+
+function renderAppendPanel(session) {
+  const parsed = parseItems(state.appendItems);
+  const existing = new Set((session.items || []).map((item) => item.name.toLocaleLowerCase()));
+  const newCount = parsed.filter((name) => !existing.has(name.toLocaleLowerCase())).length;
+  const duplicateCount = parsed.length - newCount;
+  const status = parsed.length
+    ? `${newCount} new${duplicateCount ? `, ${duplicateCount} already ranked` : ""}`
+    : "Add one item per line.";
+  return `
+    <section class="append-panel" aria-labelledby="append-title">
+      <div class="append-copy">
+        <h2 id="append-title">Add more items</h2>
+        <p>New items will be inserted into this ranked list with pairwise comparisons.</p>
+      </div>
+      <div class="append-form">
+        <textarea
+          class="textarea append-textarea"
+          id="appendItemsInput"
+          spellcheck="false"
+          placeholder="One new item per line"
+        >${escapeHtml(state.appendItems)}</textarea>
+        <div class="append-actions">
+          <span class="status-line" id="appendStatus">${escapeHtml(status)}</span>
+          <button class="button primary" type="button" data-action="append-items" ${newCount ? "" : "disabled"}>Add to ranking</button>
+        </div>
+      </div>
+    </section>
+  `;
 }
 
 function renderResultList(items, preview) {
@@ -504,6 +536,12 @@ function handleInput(event) {
     saveState();
   }
 
+  if (event.target.id === "appendItemsInput") {
+    state.appendItems = event.target.value;
+    saveState();
+    updateAppendStatus();
+  }
+
   if (event.target.id === "tmdbCredentialInput") {
     state.tmdbCredential = event.target.value.trim();
     saveState();
@@ -556,6 +594,7 @@ function handleClick(event) {
   if (action === "export-csv") downloadCsv();
   if (action === "export-json") downloadJson();
   if (action === "import-json") openJsonImport();
+  if (action === "append-items") appendItemsToRanking();
 }
 
 function handlePreviewIntent(event) {
@@ -745,6 +784,59 @@ function updateSetupCount() {
   if (startButton) startButton.disabled = count < 2;
 }
 
+function updateAppendStatus() {
+  if (!state.session) return;
+  const input = document.querySelector("#appendItemsInput");
+  const statusEl = document.querySelector("#appendStatus");
+  const appendButton = document.querySelector('[data-action="append-items"]');
+  const parsed = parseItems(input ? input.value : state.appendItems);
+  const existing = new Set(state.session.items.map((item) => item.name.toLocaleLowerCase()));
+  const newCount = parsed.filter((name) => !existing.has(name.toLocaleLowerCase())).length;
+  const duplicateCount = parsed.length - newCount;
+
+  if (statusEl) {
+    statusEl.textContent = parsed.length
+      ? `${newCount} new${duplicateCount ? `, ${duplicateCount} already ranked` : ""}`
+      : "Add one item per line.";
+  }
+  if (appendButton) appendButton.disabled = newCount < 1;
+}
+
+function appendItemsToRanking() {
+  const session = state.session;
+  if (!session?.complete) {
+    showToast("Finish the current ranking before adding more items.");
+    return;
+  }
+
+  const input = document.querySelector("#appendItemsInput");
+  const names = parseItems(input?.value || state.appendItems);
+  const existing = new Set(session.items.map((item) => item.name.toLocaleLowerCase()));
+  const newNames = names.filter((name) => !existing.has(name.toLocaleLowerCase()));
+  if (!newNames.length) {
+    showToast(names.length ? "Those items are already ranked." : "Add at least one new item.");
+    updateAppendStatus();
+    return;
+  }
+
+  const newItems = newNames.map(createItem);
+  session.items.push(...newItems);
+  session.queue.push(...newItems.map((item) => item.id));
+  session.insertion = null;
+  session.complete = false;
+  session.completedAt = null;
+  session.history = [];
+  state.appendItems = "";
+  state.previewItemId = null;
+  state.resultView = "list";
+  state.view = "ranking";
+  prepareSession(session);
+  saveState();
+  render();
+  hydrateCurrentSession();
+  showToast(`Added ${newItems.length} item${newItems.length === 1 ? "" : "s"} to place.`);
+}
+
 function startRanking() {
   const input = document.querySelector("#itemsInput");
   const promptInput = document.querySelector("#promptInput");
@@ -756,6 +848,7 @@ function startRanking() {
 
   state.draftItems = names.join("\n");
   state.prompt = (promptInput?.value || state.prompt || "").trim();
+  state.appendItems = "";
   state.previewItemId = null;
   state.resultView = "list";
   state.session = createSession(names, state.prompt);
@@ -766,11 +859,7 @@ function startRanking() {
 }
 
 function createSession(names, prompt) {
-  const items = names.map((name) => ({
-    id: makeId(),
-    name,
-    image: { status: "idle", url: "", source: "" }
-  }));
+  const items = names.map(createItem);
   const ids = items.map((item) => item.id);
   const session = {
     id: makeId(),
@@ -788,6 +877,14 @@ function createSession(names, prompt) {
   };
   prepareSession(session);
   return session;
+}
+
+function createItem(name) {
+  return {
+    id: makeId(),
+    name,
+    image: { status: "idle", url: "", source: "" }
+  };
 }
 
 function prepareSession(session) {
@@ -909,6 +1006,7 @@ async function importJsonFile(file) {
     const session = sessionFromImportPayload(payload);
     state.draftItems = session.items.map((item) => item.name).join("\n");
     state.prompt = session.prompt || "";
+    state.appendItems = "";
     state.session = session;
     state.previewItemId = session.ranking[0] || session.items[0]?.id || null;
     state.resultView = "list";
@@ -1043,6 +1141,7 @@ function sessionFromSnapshot(rawSession, fallbackPrompt = "") {
 
 function clearSetup() {
   state.draftItems = "";
+  state.appendItems = "";
   state.prompt = "";
   state.session = null;
   state.previewItemId = null;
@@ -1059,6 +1158,7 @@ function resetSession() {
   const names = state.session.items.map((item) => item.name).join("\n");
   state.draftItems = names || state.draftItems;
   state.prompt = state.session.prompt || state.prompt;
+  state.appendItems = "";
   state.session = null;
   state.previewItemId = null;
   state.view = "setup";
