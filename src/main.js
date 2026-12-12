@@ -28,6 +28,7 @@ const defaultState = {
   draftItems: "",
   appendItems: "",
   prompt: "",
+  imageMode: "media",
   tmdbCredential: "",
   resultView: "list",
   previewItemId: null,
@@ -129,9 +130,11 @@ function normalizeLoadedState() {
   }
   state = { ...defaultState, ...state };
   state.theme = normalizeTheme(state.theme);
+  state.imageMode = normalizeImageMode(state.imageMode);
   state.tmdbCredential = cleanImportedText(state.tmdbCredential);
   applyTheme();
   if (state.session) {
+    state.session.imageMode = normalizeImageMode(state.session.imageMode);
     resetMismatchedSessionImages(state.session);
     prepareSession(state.session);
     state.view = state.session.complete ? "results" : "ranking";
@@ -140,7 +143,7 @@ function normalizeLoadedState() {
 
 function resetMismatchedSessionImages(session) {
   for (const item of session.items || []) {
-    if (item.image?.status === "missing" || isLikelyWrongImage(item.name, item.image)) {
+    if (["loading", "missing"].includes(item.image?.status) || isLikelyWrongImage(item.name, item.image)) {
       item.image = { status: "idle", url: "", source: "" };
     }
   }
@@ -178,7 +181,8 @@ function renderShell(content, toolbar = "") {
         <p>Paste a list, compare two items at a time, and keep the full ranking saved on this device.</p>
       </div>
       <div class="topbar-actions">
-        ${renderTmdbCredentialControl()}
+        ${state.view === "results" ? renderImageModeControl(state.session.imageMode, true) : ""}
+        ${(state.session?.imageMode ?? state.imageMode) === "media" ? renderTmdbCredentialControl() : ""}
         ${renderThemeSwitch()}
         <div class="toolbar" aria-label="Actions">${toolbar}</div>
       </div>
@@ -186,6 +190,18 @@ function renderShell(content, toolbar = "") {
     <input class="file-input" id="jsonImportInput" type="file" accept="application/json,.json" />
     ${content}
     ${renderToast()}
+  `;
+}
+
+function renderImageModeControl(mode, compact = false) {
+  return `
+    <div class="${compact ? "resolver-control" : "field"}">
+      <label for="imageModeInput">Images</label>
+      <select class="select ${compact ? "compact-select" : ""}" id="imageModeInput">
+        <option value="media" ${mode === "media" ? "selected" : ""}>Movies, TV &amp; anime</option>
+        <option value="games" ${mode === "games" ? "selected" : ""}>Video games</option>
+      </select>
+    </div>
   `;
 }
 
@@ -259,6 +275,7 @@ function renderSetup() {
                 placeholder="${DEFAULT_PROMPT}"
               />
             </div>
+            ${renderImageModeControl(state.imageMode)}
             <div class="status-line" id="setupStatus">${count < 2 ? "Add at least two unique items." : `${count} items will be ranked.`}</div>
             <div class="setup-actions">
               <button class="button primary" type="button" data-action="start" ${count < 2 ? "disabled" : ""}>Start ranking</button>
@@ -558,6 +575,10 @@ function handleChange(event) {
   if (event.target.id === "tmdbCredentialInput") {
     setTmdbCredential(event.target.value, true);
   }
+
+  if (event.target.id === "imageModeInput") {
+    setImageMode(event.target.value);
+  }
 }
 
 function handleClick(event) {
@@ -636,7 +657,7 @@ function handleImageLoadError(event) {
   if (canonicalImageUrl(item.image.url) !== canonicalImageUrl(failedUrl)) return;
 
   item.failedImageUrls = [...new Set([...(item.failedImageUrls || []), failedUrl])].slice(-8);
-  const cacheKey = item.name.toLocaleLowerCase();
+  const cacheKey = imageCacheKey(state.session, item);
   if (imageCache[cacheKey]?.url && canonicalImageUrl(imageCache[cacheKey].url) === canonicalImageUrl(failedUrl)) {
     delete imageCache[cacheKey];
     saveImageCache();
@@ -730,7 +751,7 @@ function resetTouchDrag() {
 
 function isTypingTarget(target) {
   const tag = target?.tagName?.toLowerCase();
-  return tag === "input" || tag === "textarea" || target?.isContentEditable;
+  return tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable;
 }
 
 function getInitialTheme() {
@@ -749,6 +770,28 @@ function resolverSourceOrder() {
   return DEFAULT_RESOLVER_ORDER;
 }
 
+function normalizeImageMode(mode) {
+  return mode === "games" ? "games" : "media";
+}
+
+function imageCacheKey(session, item) {
+  return JSON.stringify([session.imageMode, item.name.toLocaleLowerCase()]);
+}
+
+function setImageMode(value) {
+  const mode = normalizeImageMode(value);
+  state.imageMode = mode;
+  if (state.view === "results" && state.session.imageMode !== mode) {
+    hydrationRun += 1;
+    state.session.imageMode = mode;
+    resetSessionImages(state.session);
+  }
+  saveState();
+  render();
+  if (state.view === "results") hydrateCurrentSession();
+  document.querySelector("#imageModeInput")?.focus();
+}
+
 function setTmdbCredential(value, forceRefetch = false) {
   const nextCredential = cleanImportedText(value);
   if (state.tmdbCredential === nextCredential && !forceRefetch) return;
@@ -759,6 +802,7 @@ function setTmdbCredential(value, forceRefetch = false) {
     return;
   }
   lastRefetchedTmdbCredential = nextCredential;
+  hydrationRun += 1;
   imageCache = {};
   try {
     localStorage.removeItem(IMAGE_CACHE_KEY);
@@ -866,6 +910,7 @@ function createSession(names, prompt) {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     prompt: prompt || "",
+    imageMode: state.imageMode,
     items,
     ranking: ids.slice(0, 1),
     queue: ids.slice(1),
@@ -1006,12 +1051,13 @@ async function importJsonFile(file) {
     const session = sessionFromImportPayload(payload);
     state.draftItems = session.items.map((item) => item.name).join("\n");
     state.prompt = session.prompt || "";
+    state.imageMode = session.imageMode;
     state.appendItems = "";
     state.session = session;
     state.previewItemId = session.ranking[0] || session.items[0]?.id || null;
     state.resultView = "list";
     state.view = session.complete ? "results" : "ranking";
-    rememberImportedImages(session.items);
+    rememberImportedImages(session);
     saveState();
     render();
     hydrateCurrentSession();
@@ -1058,6 +1104,7 @@ function sessionFromRankingPayload(payload) {
     createdAt: importedDate(payload?.createdAt, now),
     updatedAt: now,
     prompt: cleanImportedText(payload?.prompt),
+    imageMode: normalizeImageMode(payload?.imageMode),
     items,
     ranking: items.map((item) => item.id),
     queue: [],
@@ -1128,6 +1175,7 @@ function sessionFromSnapshot(rawSession, fallbackPrompt = "") {
     createdAt: importedDate(rawSession?.createdAt, now),
     updatedAt: now,
     prompt: cleanImportedText(rawSession?.prompt || fallbackPrompt),
+    imageMode: normalizeImageMode(rawSession?.imageMode),
     items,
     ranking,
     queue,
@@ -1214,11 +1262,11 @@ function importedInsertion(insertion, idMap, rankingLength) {
   };
 }
 
-function rememberImportedImages(items) {
+function rememberImportedImages(session) {
   let changed = false;
-  for (const item of items) {
+  for (const item of session.items) {
     if (!item.image?.url) continue;
-    imageCache[item.name.toLocaleLowerCase()] = item.image;
+    imageCache[imageCacheKey(session, item)] = item.image;
     changed = true;
   }
   if (changed) saveImageCache();
@@ -1267,15 +1315,16 @@ function importedDate(value, fallback) {
 async function hydrateCurrentSession() {
   const session = state.session;
   if (!session) return;
-  const runId = ++hydrationRun;
+  const runId = hydrationRun;
   const items = session.items.filter((item) => !item.image?.url && item.image?.status !== "loading" && shouldHydrateImage(item));
   if (!items.length) return;
   let index = 0;
   const workerCount = Math.min(4, items.length);
 
   async function worker() {
-    while (index < items.length && runId === hydrationRun) {
+    while (index < items.length && runId === hydrationRun && state.session === session) {
       const item = items[index++];
+      if (item.image?.url || item.image?.status === "loading" || !shouldHydrateImage(item)) continue;
       await hydrateItem(session, item, runId);
     }
   }
@@ -1290,7 +1339,7 @@ function shouldHydrateImage(item) {
 }
 
 async function hydrateItem(session, item, runId) {
-  const cacheKey = item.name.toLocaleLowerCase();
+  const cacheKey = imageCacheKey(session, item);
   const failedUrls = item.failedImageUrls || [];
   if (imageCache[cacheKey]) {
     const cachedUrlFailed = imageCache[cacheKey].url && failedUrls
@@ -1314,6 +1363,7 @@ async function hydrateItem(session, item, runId) {
   try {
     const image = await findImage(item.name, {
       skipUrls: failedUrls,
+      imageMode: session.imageMode,
       sourceOrder: resolverSourceOrder(),
       tmdbCredential: state.tmdbCredential
     });
@@ -1368,6 +1418,7 @@ function downloadJson() {
     exportedAt: new Date().toISOString(),
     hasTmdbCredential: Boolean(state.tmdbCredential),
     prompt: session.prompt || DEFAULT_PROMPT,
+    imageMode: session.imageMode,
     complete: session.complete,
     comparisons: session.comparisons,
     ranking: session.ranking.map((id, index) => {
@@ -1392,6 +1443,7 @@ function exportSessionSnapshot(session) {
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
     prompt: session.prompt || "",
+    imageMode: session.imageMode,
     hasTmdbCredential: Boolean(state.tmdbCredential),
     items: session.items.map((item) => ({
       id: item.id,

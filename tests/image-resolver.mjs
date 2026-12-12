@@ -207,7 +207,36 @@ const unresolvedMovie = await findImage("movie: Alien");
 assert.equal(unresolvedMovie, null);
 globalThis.fetch = originalFetch;
 
-console.log("Image resolver test passed: AniList and TMDB entity scoring resolve confident matches and reject ambiguous titles.");
+const game = (id, title, steamAppID = null) => ({
+  gameID: id, external: title, steamAppID, thumb: `https://example.test/${id}.jpg`
+});
+const gameRequests = [];
+globalThis.fetch = async (url) => {
+  gameRequests.push(new URL(url));
+  const title = url.searchParams.get("title");
+  if (title === "Portal 2") return jsonResponse([
+    game("mod", "Portal 2 Bhop"),
+    game("portal", "Portal 2", "620")
+  ]);
+  if (title === "Doom") return jsonResponse([
+    game("dojo", "DOOM", "1"), game("arena", "DOOM", "2")
+  ]);
+  if (title === "Battlefield 2042") return jsonResponse([game("battlefield", title)]);
+  throw new Error("Game catalog unavailable.");
+};
+const gameMode = { imageMode: "games", tmdbCredential: "unused-token" };
+const portal = await findImage("Portal 2", gameMode);
+assert.equal(portal.source, "Steam: Portal 2");
+assert.equal(portal.entity.type, "game");
+assert.equal(portal.url, "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/620/library_600x900.jpg");
+assert.equal((await findImage("Portal 2", { ...gameMode, skipUrls: [portal.url] })).url, "https://example.test/portal.jpg");
+assert.equal(await findImage("Doom", gameMode), null);
+assert.equal((await findImage("Battlefield 2042", gameMode)).source, "CheapShark: Battlefield 2042");
+assert.equal(await findImage("Unavailable game", gameMode), null);
+assert.ok(gameRequests.every((url) => url.hostname === "www.cheapshark.com" && !url.searchParams.has("api_key")));
+globalThis.fetch = originalFetch;
+
+console.log("Image resolver test passed: media and game modes resolve exact matches and reject ambiguous titles.");
 
 function jsonResponse(data) {
   return {

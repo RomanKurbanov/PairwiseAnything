@@ -45,11 +45,15 @@ export async function findImage(name, options = {}) {
 }
 
 export async function resolveImage(name, options = {}) {
-  const hint = parseMediaHint(name);
-  const sourceKeys = orderedSourceKeys(options.sourceOrder);
   const skipUrls = options.skipUrls instanceof Set
     ? options.skipUrls
     : new Set((options.skipUrls || []).map(canonicalImageUrl));
+  if (options.imageMode === "games") {
+    const title = String(name || "").trim();
+    return resolveGameImage(name, { title, type: "game" }, skipUrls);
+  }
+  const hint = parseMediaHint(name);
+  const sourceKeys = orderedSourceKeys(options.sourceOrder);
   const candidates = [];
   const explicitAnime = hint.type === "anime" || hint.type === "manga";
   const explicitMovieTv = hint.type === "movie" || hint.type === "tv";
@@ -67,6 +71,36 @@ export async function resolveImage(name, options = {}) {
   }
 
   return rankResolution(name, hint, candidates, sourceKeys);
+}
+
+async function resolveGameImage(input, hint, skipUrls) {
+  const url = new URL("https://www.cheapshark.com/api/1.0/games");
+  url.searchParams.set("title", hint.title);
+  url.searchParams.set("limit", "10");
+  const normalizedTitle = simplifyText(hint.title);
+  const candidates = new Map();
+  try {
+    const data = await fetchJson(url);
+    for (const game of Array.isArray(data) ? data : []) {
+      // Do not let similarly named sequels or remakes inherit another game's cover.
+      if (!game.gameID || !normalizedTitle || simplifyText(game.external) !== normalizedTitle) continue;
+      const steamId = /^\d+$/.test(game.steamAppID) ? game.steamAppID : "";
+      const cover = steamId ? `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${steamId}/library_600x900.jpg` : "";
+      const posterUrl = [cover, game.thumb].find(
+        (uri) => typeof uri === "string" && uri.startsWith("https://") && !skipUrls.has(canonicalImageUrl(uri))
+      );
+      const id = steamId ? `steam:${steamId}` : `cheapshark:${game.gameID}`;
+      candidates.set(id, {
+        id, title: game.external, provider: posterUrl === cover ? "steam" : "cheapshark",
+        type: "game", posterUrl, confidence: 1
+      });
+    }
+  } catch {
+    // Game lookup is optional and should never block ranking.
+  }
+  const ranked = [...candidates.values()];
+  const match = ranked.length === 1 && ranked[0].posterUrl ? candidateToMatch(ranked[0]) : null;
+  return { input, hint, match, confidence: match?.confidence || 0, alternatives: ranked.slice(0, 5).map(candidateToAlternative) };
 }
 
 async function safeCollectCandidates(sourceKey, hint, sourceIndex, options, skipUrls) {
@@ -461,6 +495,8 @@ function normalizeMediaType(type) {
 }
 
 function providerLabel(provider, type) {
+  if (provider === "steam") return "Steam";
+  if (provider === "cheapshark") return "CheapShark";
   if (provider === "tmdb") return type === "tv" ? "TMDB TV" : "TMDB Movie";
   if (provider === "anilist") return type === "manga" ? "AniList Manga" : "AniList Anime";
   return provider;

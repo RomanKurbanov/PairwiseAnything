@@ -338,7 +338,49 @@ async function main() {
     assert.equal(imported.draftItems, "Imported Alpha\nImported Beta");
     assert.equal(imported.rowCount, 2);
     assert.match(imported.toast, /Imported 2 ranked items/);
-    console.log("Browser smoke test passed: setup, comparisons, results, cards, and reload persistence work.");
+
+    const gameMode = await evaluate(cdp, sessionId, `async () => {
+      const readSession = () => JSON.parse(localStorage.getItem("pairwise-ranker-state-v1")).session;
+      const before = readSession();
+      const requests = [];
+      // This fixture tests resolution metadata, not the external image CDN.
+      document.addEventListener("error", (event) => {
+        if (event.target.src?.startsWith("https://example.test/cover/")) event.stopPropagation();
+      }, true);
+      window.fetch = async (url) => {
+        requests.push(new URL(url).hostname);
+        const title = new URL(url).searchParams.get("title");
+        return Response.json([{
+          gameID: title,
+          external: title,
+          thumb: "https://example.test/cover/" + encodeURIComponent(title)
+        }]);
+      };
+      const select = document.querySelector("#imageModeInput");
+      select.value = "games";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const after = readSession();
+      return {
+        requests,
+        beforeRanking: before.ranking,
+        afterRanking: after.ranking,
+        comparisons: after.comparisons,
+        covers: after.items.map((item) => item.image.source),
+        mode: after.imageMode,
+        hasKeyField: Boolean(document.querySelector("#tmdbCredentialInput"))
+      };
+    }`);
+    assert.deepEqual(gameMode.requests, ["www.cheapshark.com", "www.cheapshark.com"]);
+    assert.deepEqual(gameMode.afterRanking, gameMode.beforeRanking);
+    assert.equal(gameMode.comparisons, 7);
+    assert.deepEqual(gameMode.covers, ["CheapShark: Imported Alpha", "CheapShark: Imported Beta"]);
+    assert.equal(gameMode.mode, "games");
+    assert.equal(gameMode.hasKeyField, false);
+
+    await navigate(cdp, sessionId, origin);
+    await waitFor(cdp, sessionId, "document.querySelector('#imageModeInput')?.value === 'games'");
+    console.log("Browser smoke test passed: ranking, append, import, video game covers, and reload persistence work.");
 
     await cdp.close();
   } finally {

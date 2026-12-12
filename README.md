@@ -1,6 +1,6 @@
 # Pairwise Ranker
 
-A browser-only pairwise ranking app for sorting movies, shows, anime, ideas, products, or any other named items into a full 1..X preference list.
+A browser-only pairwise ranking app for sorting movies, shows, anime, video games, or any other named items into a full 1..X preference list.
 
 ## Features
 
@@ -8,6 +8,7 @@ A browser-only pairwise ranking app for sorting movies, shows, anime, ideas, pro
 - Optional comparison prompt.
 - Client-side entity-style image lookup from AniList and TMDB, using lightweight thumbnails and local fallbacks.
 - Optional local TMDB key/token field for movie and TV posters.
+- Video game cover mode with Steam artwork and no API key required.
 - Human-friendly binary insertion pairwise sorting.
 - Keyboard controls: left/right arrows and A/D.
 - Tap and drag-card controls on mobile.
@@ -52,6 +53,8 @@ Deploys generate `app-manifest.json` with a hash of the published app files. The
 ## Image Lookup
 
 The browser queries AniList for anime/manga covers and TMDB for movie/TV posters. AniList works without a key. TMDB requires a personal API key or read access token, entered in the `TMDB key` field and stored only in this browser's `localStorage`. JSON exports include whether a TMDB key was present, but never include the key itself.
+
+Choose **Images → Video games** when starting a list or viewing a finished ranking. This searches the [CheapShark PC game catalog](https://apidocs.cheapshark.com/) instead of TMDB and AniList, without changing any ranking choices. It prefers Steam's portrait cover and falls back to the catalog thumbnail. The mode carries over to appended items and JSON exports. Missing or ambiguous titles, including console-only games outside the catalog, use a placeholder.
 
 Lookup is treated as entity resolution rather than first-result search. Each source can return several candidates; the app normalizes titles, aliases, years, media type, source rank, and lightweight popularity signals, then accepts only confident matches or clear winners. Ambiguous titles can intentionally remain unresolved instead of showing a wrong image. You can add optional hints directly in the item list, such as `anime: Monster`, `tv: Dark`, `movie: Crash`, or `Alien (1979)`.
 
